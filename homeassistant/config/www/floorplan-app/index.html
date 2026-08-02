@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport"
+        content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>我的家 · 户型图</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <!-- 手势舞台：户型图 + 设备点 + 房间热区 都在这里，一起被平移/缩放/旋转 -->
+  <div id="viewport">
+    <div id="stage">
+      <img id="floorplan" alt="户型图" draggable="false" />
+      <div id="overlay"></div>
+    </div>
+  </div>
+
+  <!-- 左侧空间列表：不用点图，直接选房间 -->
+  <div id="roomlist"></div>
+
+  <!-- 顶部标题条 -->
+  <div id="topbar">
+    <div class="title">🏠 我的家</div>
+    <div id="conn" class="conn">连接中…</div>
+  </div>
+
+  <!-- 右侧工具按钮 -->
+  <div id="tools">
+    <button class="tool" data-act="zoomin" title="放大">＋</button>
+    <button class="tool" data-act="zoomout" title="缩小">－</button>
+    <button class="tool" data-act="rotate" title="旋转">⟳</button>
+    <button class="tool" data-act="reset" title="复位">⤢</button>
+    <button class="tool" data-act="debug" title="定位调试">◎</button>
+  </div>
+
+  <!-- 底部提示 -->
+  <div id="hint">单指拖动 · 双指缩放/旋转 · 点房间看设备</div>
+
+  <!-- 调试坐标提示 -->
+  <div id="toast"></div>
+
+  <!-- 房间详情底部弹层 -->
+  <div id="sheet" class="hidden">
+    <div class="sheet-handle"></div>
+    <div class="sheet-head">
+      <span id="sheet-title">房间</span>
+      <button id="sheet-close">返回</button>
+    </div>
+    <div id="sheet-body"></div>
+  </div>
+  <div id="mask" class="hidden"></div>
+
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

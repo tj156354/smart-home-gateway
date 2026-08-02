@@ -1,0 +1,14 @@
+.git
+.github
+.idea
+.vscode
+target
+data
+desktop
+homeassistant
+zigbee2mqtt
+docker
+node_modules
+*.log
+*.db
+*.mv.db

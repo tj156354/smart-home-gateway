@@ -1,0 +1,15 @@
+{
+  "name": "smart-home-gateway",
+  "version": "1.0.0",
+  "main": "mqtt-broker.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "description": "",
+  "dependencies": {
+    "aedes": "^1.1.0"
+  }
+}

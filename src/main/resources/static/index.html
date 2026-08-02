@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>智能家居中控</title>
+    <link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+    <div class="app">
+        <!-- 顶部导航 -->
+        <header class="header">
+            <h1>🏠 智能家居中控</h1>
+            <div class="header-actions">
+                <span class="status-dot" id="mqttStatus"></span>
+                <span id="mqttStatusText">连接中...</span>
+                <button class="btn btn-primary" onclick="startPairing()">+ 添加设备</button>
+            </div>
+        </header>
+
+        <!-- 主内容区 -->
+        <main class="main">
+            <!-- 设备列表 -->
+            <div class="device-grid" id="deviceGrid">
+                <div class="loading">加载设备中...</div>
+            </div>
+        </main>
+
+        <!-- 设备控制弹窗 -->
+        <div class="modal-overlay" id="modalOverlay" onclick="closeModal()">
+            <div class="modal" onclick="event.stopPropagation()">
+                <div class="modal-header">
+                    <h2 id="modalTitle">设备控制</h2>
+                    <button class="btn-close" onclick="closeModal()">×</button>
+                </div>
+                <div class="modal-body" id="modalBody">
+                    <!-- 动态内容 -->
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="/js/app.js"></script>
+</body>
+</html>

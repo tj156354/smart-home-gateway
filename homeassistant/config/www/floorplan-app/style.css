@@ -1,0 +1,231 @@
+/* ===========================================================
+ * 2.5D 户型图 App - 样式
+ * =========================================================== */
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body {
+  margin: 0; padding: 0; width: 100%; height: 100%;
+  overflow: hidden;
+  background: #0e1116;
+  font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: #fff;
+  user-select: none; -webkit-user-select: none;
+  touch-action: none;               /* 关键：禁用浏览器默认手势，自己处理 */
+  overscroll-behavior: none;
+}
+
+/* 舞台视口 */
+#viewport {
+  position: fixed; inset: 0;
+  overflow: hidden;
+  background: radial-gradient(circle at 50% 40%, #1a2130 0%, #0e1116 70%);
+}
+#stage {
+  position: absolute; top: 0; left: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+#stage.animate { transition: transform .45s cubic-bezier(.22,.61,.36,1); }
+#floorplan {
+  display: block;
+  pointer-events: none;
+  -webkit-user-drag: none;
+  filter: drop-shadow(0 12px 30px rgba(0,0,0,.55));
+}
+
+/* 设备/房间覆盖层，尺寸与图片一致，绝对定位子元素用百分比 */
+#overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
+
+/* 主页设备小圆点 */
+.marker {
+  position: absolute; width: 16px; height: 16px;
+  margin: -8px 0 0 -8px;             /* 让 top/left 指向圆心 */
+  border-radius: 50%;
+  background: #6b7688;
+  border: 2px solid rgba(255,255,255,.85);
+  box-shadow: 0 0 0 2px rgba(0,0,0,.35);
+  pointer-events: none;
+  transition: background .3s, box-shadow .3s;
+}
+.marker.on {
+  background: #ffca4a;
+  box-shadow: 0 0 14px 3px rgba(255,202,74,.85), 0 0 0 2px rgba(0,0,0,.35);
+}
+
+/* 房间热区 */
+.room {
+  position: absolute;
+  border: 1.5px dashed transparent;
+  border-radius: 10px;
+  cursor: pointer;
+  display: flex; align-items: flex-start; justify-content: center;
+  transition: background .2s, border-color .2s;
+}
+.room:hover, .room.active { background: rgba(90,150,255,.16); border-color: rgba(120,170,255,.6); }
+.room .room-name {
+  margin-top: 4px;
+  font-size: 12px; font-weight: 600;
+  color: #eaf1ff;
+  background: rgba(20,28,42,.55);
+  padding: 1px 8px; border-radius: 20px;
+  white-space: nowrap;
+  backdrop-filter: blur(2px);
+}
+.room .room-badge {
+  position: absolute; top: -7px; right: -7px;
+  min-width: 18px; height: 18px; padding: 0 5px;
+  background: #ffca4a; color: #33270a;
+  font-size: 11px; font-weight: 700; line-height: 18px;
+  border-radius: 9px; text-align: center;
+}
+
+/* 顶部条 */
+#topbar {
+  position: fixed; top: 0; left: 0; right: 0; height: 52px;
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 0 16px; padding-top: env(safe-area-inset-top);
+  background: linear-gradient(180deg, rgba(14,17,22,.85), rgba(14,17,22,0));
+  pointer-events: none; z-index: 20;
+}
+#topbar .title { font-size: 17px; font-weight: 700; text-shadow: 0 1px 4px #000; }
+.conn { font-size: 12px; padding: 3px 10px; border-radius: 20px; background: rgba(255,255,255,.12); }
+.conn.ok { background: rgba(52,199,89,.25); color: #7df0a0; }
+.conn.err { background: rgba(255,69,58,.25); color: #ff9b95; }
+
+/* 右侧工具栏 */
+#tools {
+  position: fixed; right: 12px; bottom: calc(64px + env(safe-area-inset-bottom));
+  display: flex; flex-direction: column; gap: 10px; z-index: 20;
+}
+.tool {
+  width: 46px; height: 46px; border-radius: 50%;
+  border: none; font-size: 22px; color: #fff;
+  background: rgba(30,38,52,.82);
+  box-shadow: 0 4px 14px rgba(0,0,0,.4);
+  backdrop-filter: blur(6px);
+  cursor: pointer; line-height: 1;
+}
+.tool:active { transform: scale(.92); background: rgba(60,90,140,.9); }
+.tool.on { background: #3b7bff; }
+
+/* 底部提示 */
+#hint {
+  position: fixed; left: 50%; transform: translateX(-50%);
+  bottom: calc(16px + env(safe-area-inset-bottom));
+  font-size: 12px; color: #9fb0c6;
+  background: rgba(20,28,42,.6); padding: 6px 14px; border-radius: 20px;
+  z-index: 15; pointer-events: none;
+  transition: opacity .4s;
+}
+
+/* 调试 toast */
+#toast {
+  position: fixed; top: 60px; left: 50%; transform: translateX(-50%);
+  background: rgba(0,0,0,.8); color: #ffe08a;
+  padding: 8px 16px; border-radius: 10px; font-size: 14px;
+  z-index: 40; opacity: 0; transition: opacity .2s; pointer-events: none;
+}
+#toast.show { opacity: 1; }
+
+/* 底部弹层 */
+#mask {
+  position: fixed; inset: 0; background: rgba(0,0,0,.45);
+  z-index: 25; opacity: 1; transition: opacity .3s;
+}
+#mask.hidden { opacity: 0; pointer-events: none; }
+#sheet {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 30;
+  background: #161c26;
+  border-radius: 20px 20px 0 0;
+  box-shadow: 0 -10px 40px rgba(0,0,0,.6);
+  padding: 8px 18px calc(24px + env(safe-area-inset-bottom));
+  max-height: 62vh; overflow-y: auto;
+  transform: translateY(0); transition: transform .35s cubic-bezier(.22,.61,.36,1);
+}
+#sheet.hidden { transform: translateY(110%); }
+.sheet-handle {
+  width: 42px; height: 5px; border-radius: 3px;
+  background: #3a4557; margin: 6px auto 12px;
+}
+.sheet-head {
+  display: flex; align-items: center; justify-content: space-between;
+  margin-bottom: 14px;
+}
+#sheet-title { font-size: 19px; font-weight: 700; }
+#sheet-close {
+  border: none; background: rgba(255,255,255,.1); color: #cdd8ea;
+  padding: 7px 16px; border-radius: 20px; font-size: 14px; cursor: pointer;
+}
+#sheet-close:active { background: rgba(255,255,255,.2); }
+
+/* 设备卡片 */
+.dev {
+  display: flex; align-items: center; gap: 14px;
+  background: #1e2632; border-radius: 14px;
+  padding: 14px 16px; margin-bottom: 12px;
+}
+.dev .dev-ic {
+  width: 42px; height: 42px; border-radius: 12px; flex: none;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 22px; background: #2a3444; color: #8ea3c0;
+}
+.dev.on .dev-ic { background: rgba(255,202,74,.18); color: #ffca4a; }
+.dev .dev-info { flex: 1; min-width: 0; }
+.dev .dev-name { font-size: 16px; font-weight: 600; }
+.dev .dev-sub { font-size: 13px; color: #8a99ad; margin-top: 2px; }
+.dev .dev-val { font-size: 22px; font-weight: 700; color: #7fd0ff; }
+.dev .dev-val small { font-size: 13px; color: #8a99ad; font-weight: 500; margin-left: 2px; }
+
+/* 开关滑块 */
+.toggle {
+  width: 56px; height: 32px; border-radius: 16px; flex: none;
+  background: #3a4557; position: relative; cursor: pointer;
+  transition: background .25s;
+}
+.toggle::after {
+  content: ""; position: absolute; top: 3px; left: 3px;
+  width: 26px; height: 26px; border-radius: 50%; background: #fff;
+  transition: transform .25s;
+}
+.toggle.on { background: #34c759; }
+.toggle.on::after { transform: translateX(24px); }
+.toggle.pending { opacity: .5; }
+
+.empty { text-align: center; color: #77869b; padding: 26px 0; font-size: 15px; }
+
+/* 左侧房间列表 */
+#roomlist {
+  position: fixed; left: 0;
+  top: calc(52px + env(safe-area-inset-top));
+  bottom: calc(16px + env(safe-area-inset-bottom));
+  width: 96px; z-index: 18;
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 6px; overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+#roomlist::-webkit-scrollbar { display: none; }
+.rl-item {
+  flex: none; position: relative;
+  background: rgba(28,36,50,.82);
+  border: 1px solid rgba(255,255,255,.08);
+  border-radius: 12px; padding: 9px 6px;
+  text-align: center; color: #dfe8f5; cursor: pointer;
+  backdrop-filter: blur(6px);
+  transition: background .2s, transform .1s;
+}
+.rl-item:active { transform: scale(.95); }
+.rl-item.active { background: #3b7bff; color: #fff; border-color: #3b7bff; }
+.rl-name { font-size: 13px; font-weight: 600; line-height: 1.25; }
+.rl-badge {
+  display: inline-block; margin-top: 5px; min-width: 16px; height: 16px;
+  line-height: 16px; font-size: 11px; font-weight: 700;
+  background: #ffca4a; color: #33270a; border-radius: 8px; padding: 0 4px;
+}
+.rl-dot {
+  position: absolute; top: 6px; right: 6px;
+  width: 8px; height: 8px; border-radius: 50%; background: #6b7688;
+  transition: background .3s, box-shadow .3s;
+}
+.rl-item.has-on .rl-dot { background: #ffca4a; box-shadow: 0 0 8px 1px #ffca4a; }
+
+.hidden { display: none !important; }

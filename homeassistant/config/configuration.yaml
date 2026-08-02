@@ -1,0 +1,56 @@
+# Home Assistant 主配置文件
+# 详细配置参考: https://www.home-assistant.io/docs/configuration/
+
+# 加载默认集成
+default_config:
+
+# 中文界面 + 上海时区
+homeassistant:
+  name: 我的家
+  # 位置信息（可后续在界面里改）
+  latitude: 34.33
+  longitude: 108.70
+  elevation: 400
+  unit_system: metric
+  currency: CNY
+  country: CN
+  time_zone: Asia/Shanghai
+  # 界面语言中文
+  language: zh-Hans
+  # 访问地址：外网走花生壳固定域名，内网走局域网 IP（App 会按网络自动切换）
+  external_url: https://6585wg5039qc.vicp.fun
+  internal_url: http://192.168.1.117:8123
+
+# HTTP配置 - 允许被局域网/你的APP访问
+http:
+  use_x_forwarded_for: true
+  # 允许来自宿主机和局域网的反向代理
+  trusted_proxies:
+    - 172.16.0.0/12
+    - 192.168.0.0/16
+    - 127.0.0.1
+    - ::1
+
+# 前端主题
+frontend:
+
+# Lovelace 仪表盘（默认首页保持可视化编辑）
+# 额外新增一个全屏“户型图”仪表盘，内嵌自研 2.5D App
+lovelace:
+  mode: storage
+  dashboards:
+    floorplan-dashboard:
+      mode: yaml
+      title: 户型图
+      icon: mdi:floor-plan
+      show_in_sidebar: true
+      filename: floorplan-dashboard.yaml
+
+# 文本转语音
+tts:
+  - platform: google_translate
+
+# 加载自动化、脚本、场景配置文件
+automation: !include automations.yaml
+script: !include scripts.yaml
+scene: !include scenes.yaml

@@ -1,0 +1,14 @@
+# ===========================================================
+# 户型图仪表盘 —— 全屏内嵌自研 2.5D App
+# 手势缩放/旋转/平移、主页设备圆点、点击房间下钻，均在 App 内实现
+# App 源码：www/floorplan-app/（index.html / app.js / style.css / config.js）
+# ===========================================================
+title: 我的家
+views:
+  - title: 户型图
+    path: home
+    type: panel
+    cards:
+      - type: iframe
+        url: /local/floorplan-app/index.html
+        aspect_ratio: 178%

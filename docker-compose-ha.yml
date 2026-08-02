@@ -1,0 +1,15 @@
+services:
+  homeassistant:
+    image: ghcr.1ms.run/home-assistant/home-assistant:stable
+    container_name: homeassistant
+    volumes:
+      - ./homeassistant/config:/config
+      - /etc/localtime:/etc/localtime:ro
+    ports:
+      - "8123:8123"
+    environment:
+      - TZ=Asia/Shanghai
+    extra_hosts:
+      # 让容器能访问宿主机上的 Mosquitto (端口1883)
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped

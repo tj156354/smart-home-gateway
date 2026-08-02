@@ -1,0 +1,40 @@
+{
+  "name": "smart-home-desktop",
+  "private": true,
+  "version": "0.1.0",
+  "description": "智能家居中控桌面客户端",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder"
+  },
+  "devDependencies": {
+    "electron": "^28.2.0",
+    "electron-builder": "^24.9.1"
+  },
+  "build": {
+    "appId": "com.smarthome.desktop",
+    "productName": "智能家居中控",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "config.json"
+    ],
+    "extraResources": [
+      "config.json"
+    ],
+    "win": {
+      "target": "nsis"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "智能家居中控"
+    }
+  }
+}

@@ -1,0 +1,19 @@
+version: '3.8'
+
+services:
+  # MQTT Broker - 消息中间件
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: mosquitto
+    ports:
+      - "1883:1883"
+      - "9001:9001"
+    volumes:
+      - ./docker/mosquitto/config:/mosquitto/config
+      - ./docker/mosquitto/data:/mosquitto/data
+      - ./docker/mosquitto/log:/mosquitto/log
+    restart: unless-stopped
+
+  # 注意: Zigbee2MQTT 在Windows上建议本地运行（Node.js方式）
+  # 因为Docker对Windows串口直通支持不佳
+  # 启动方式见 zigbee2mqtt/ 目录下的 start-z2m.bat

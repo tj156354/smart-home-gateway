@@ -1,0 +1,4 @@
+{
+  "serverUrl": "http://localhost:8123",
+  "remark": "本地访问用 http://localhost:8123；远程访问改成 cpolar 分配的公网地址，如 https://xxxx.cpolar.cn"
+}
