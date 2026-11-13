@@ -3,6 +3,14 @@
 # WAN 侧仅开放高位服务端口（8090 网关 / 8443 预留 HTTPS），其余 TCP/UDP 入站全部丢弃；
 # LAN 前缀、链路本地、ICMPv6、已建立连接不受限。幂等：每次重建自有链，可被 cron 周期调用自愈。
 set -u
+# cron 的默认 PATH 是 /usr/bin:/bin，不含 /usr/sbin —— ip 与 ip6tables 都在那里，
+# 导致 @reboot 与 */5 两条 cron 长期静默空转（2026-11-14 发现：重启后 28 分钟内 IPv6 无任何入站过滤、
+# MSS 钳制也丢失）。必须显式补全 PATH。
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+LOGFILE=${LOGFILE:-/vol1/smarthome/logs/v6-firewall.log}
+mkdir -p "$(dirname "$LOGFILE")" 2>/dev/null
+log() { printf '%s %s\n' "$(date '+%F %T')" "$*" >>"$LOGFILE"; }
+
 # 多接口 failover：按 IFACES 顺序（有线优先）取第一个 /64；拔线无线接管期间必须能从 wlp3s0 取到
 IFACES=${IFACES:-enp2s0 wlp3s0}
 # 动态取当前 /64（PD 前缀随光猫/路由重启轮换，硬编码前缀已失效）：
@@ -53,4 +61,13 @@ ip6tables -t mangle -A MSSCLAMP6 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-
 ip6tables -t mangle -C PREROUTING -j MSSCLAMP6 2>/dev/null || ip6tables -t mangle -I PREROUTING 1 -j MSSCLAMP6
 ip6tables -t mangle -C OUTPUT -j MSSCLAMP6 2>/dev/null || ip6tables -t mangle -I OUTPUT 1 -j MSSCLAMP6
 
+# 自检并落日志：以前所有失败都被 cron 的 >/dev/null 吞掉，规则丢了也没人知道
+RULES=$(ip6tables -S GUARD6 2>/dev/null | grep -c '^-A')
+HOOK=$(ip6tables -S INPUT 2>/dev/null | grep -c '^-A INPUT -j GUARD6')
+MSSHOOK=$(ip6tables -t mangle -S PREROUTING 2>/dev/null | grep -c 'MSSCLAMP6')
+if [ "${RULES:-0}" -ge 10 ] && [ "${HOOK:-0}" -eq 1 ] && [ "${MSSHOOK:-0}" -ge 1 ]; then
+  log "OK guard6_rules=$RULES input_hook=$HOOK mss_hook=$MSSHOOK lan6=${LAN6:-none}"
+else
+  log "FAIL guard6_rules=${RULES:-0} input_hook=${HOOK:-0} mss_hook=${MSSHOOK:-0} lan6=${LAN6:-none}"
+fi
 exit 0
