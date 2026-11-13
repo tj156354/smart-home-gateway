@@ -1,0 +1,10 @@
+# 精简运行时镜像（J3160/x86_64 与 N1/ARM64 通用）：镜像只含 JRE，
+# app.jar 由宿主机卷挂载进 /app/app.jar，更新=替换 jar+restart，不重建镜像。
+# 外置配置目录 /app/config 由 compose 挂载，Spring Boot 自动优先读取，改配置免打包。
+FROM eclipse-temurin:21-jre
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/* && mkdir -p /app/data /app/config
+EXPOSE 8090
+ENV JAVA_OPTS="-XX:MaxRAMPercentage=70.0 -XX:+UseSerialGC"
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 CMD curl -fsS http://127.0.0.1:8090/actuator/health || exit 1
+ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS -jar /app/app.jar"]

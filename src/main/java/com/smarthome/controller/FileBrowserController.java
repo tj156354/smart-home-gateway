@@ -1,0 +1,195 @@
+package com.smarthome.controller;
+
+import com.smarthome.service.AuditService;
+import com.smarthome.service.FileBrowserService;
+import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.core.io.FileSystemResource;
+import org.springframework.core.io.InputStreamResource;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpRange;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+/**
+ * 层级文件管理器 API。根目录 = 影音文件分区（配置 file-browser.directory）。
+ * 浏览/缩略图/预览走 JWT 鉴权；content 走一次性 ticket（供 img/video 直连）。
+ */
+@RestController
+@RequestMapping("/api/fs")
+public class FileBrowserController {
+    private final FileBrowserService fs;
+    private final AuditService audit;
+
+    public FileBrowserController(FileBrowserService fs, AuditService audit) {
+        this.fs = fs;
+        this.audit = audit;
+    }
+
+    @GetMapping("/status")
+    public FileBrowserService.StatusView status() {
+        return fs.status();
+    }
+
+    @GetMapping("/list")
+    public List<FileBrowserService.Entry> list(@RequestParam(defaultValue = "") String path) {
+        return fs.list(path);
+    }
+
+    @PostMapping("/mkdir")
+    public FileBrowserService.Entry mkdir(@RequestBody Map<String, String> body, Authentication authentication) {
+        FileBrowserService.Entry entry = fs.mkdir(body.get("path"), body.get("name"));
+        audit.record(authentication.getName(), "FS_MKDIR", entry.path(), null, true);
+        return entry;
+    }
+
+    // 不提供删除端点：APP/网页端禁止任何删除操作，删除只能在电脑直连硬盘进行
+
+    @PostMapping("/upload")
+    public FileBrowserService.Entry upload(@RequestParam(defaultValue = "") String path,
+                                           @RequestParam("file") MultipartFile file,
+                                           @RequestParam(defaultValue = "rename") String conflict,
+                                           Authentication authentication) {
+        if (file.isEmpty()) throw new IllegalArgumentException("上传文件为空");
+        Path temp = fs.tempDir().resolve(UUID.randomUUID() + ".part");
+        try {
+            Files.createDirectories(fs.tempDir());
+            file.transferTo(temp);
+            FileBrowserService.Entry entry = fs.upload(path, temp, file.getOriginalFilename(), conflict);
+            // conflict=skip 且重名时 service 返回 null（未写入），不记审计直接空响应
+            if (entry != null) {
+                audit.record(authentication.getName(), "FS_UPLOAD", entry.path(),
+                        String.valueOf(entry.size()), true);
+            }
+            return entry;
+        } catch (IOException ex) {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "上传失败", ex);
+        } finally {
+            try {
+                Files.deleteIfExists(temp);
+            } catch (IOException ignored) {
+                // 落盘后临时文件已被移动，删除为空操作。
+            }
+        }
+    }
+
+    @PostMapping("/ticket")
+    public Map<String, String> ticket(@RequestBody Map<String, String> body) {
+        return Map.of("ticket", fs.issueTicket(body.get("path")));
+    }
+
+    /** 批量下载第一步：用选中文件列表换一次性打包票据。 */
+    @PostMapping("/zip-ticket")
+    public Map<String, String> zipTicket(@RequestBody Map<String, List<String>> body, Authentication authentication) {
+        List<String> paths = body.getOrDefault("paths", List.of());
+        String ticket = fs.issueZipTicket(paths);
+        audit.record(authentication.getName(), "FS_ZIP_TICKET", String.valueOf(paths.size()), null, true);
+        return Map.of("ticket", ticket);
+    }
+
+    /** 批量下载第二步：消费票据，zip 边打包边写入响应流（长度未知，走 chunked）。 */
+    @GetMapping("/zip")
+    public void zip(@RequestParam String ticket, HttpServletResponse response) throws IOException {
+        String filename = URLEncoder.encode("批量下载.zip", StandardCharsets.UTF_8).replace("+", "%20");
+        response.setContentType("application/zip");
+        response.setHeader(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename*=UTF-8''" + filename);
+        fs.writeZip(ticket, response.getOutputStream());
+    }
+
+    @GetMapping("/thumbnail")
+    public ResponseEntity<byte[]> thumbnail(@RequestParam String path) throws IOException {
+        Path cached = fs.thumbnail(path);
+        return ResponseEntity.ok()
+                .contentType(MediaType.IMAGE_PNG)
+                .header(HttpHeaders.CACHE_CONTROL, "private, max-age=3600")
+                .body(Files.readAllBytes(cached));
+    }
+
+    @GetMapping("/preview")
+    public ResponseEntity<byte[]> preview(@RequestParam String path) throws IOException {
+        Path cached = fs.preview(path);
+        return ResponseEntity.ok()
+                .contentType(MediaType.IMAGE_JPEG)
+                .header(HttpHeaders.CACHE_CONTROL, "private, max-age=3600")
+                .body(Files.readAllBytes(cached));
+    }
+
+    @GetMapping("/content")
+    public ResponseEntity<Object> content(@RequestParam String ticket,
+                                          @RequestParam(defaultValue = "inline") String disposition,
+                                          @RequestHeader HttpHeaders headers) throws IOException {
+        Path path = fs.requireTicket(ticket);
+        FileSystemResource resource = new FileSystemResource(path);
+        if (!resource.exists()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "文件不存在");
+        MediaType mediaType = MediaType.parseMediaType(fs.contentTypeFor(path));
+        String safeDisposition = "attachment".equals(disposition) ? "attachment" : "inline";
+        String filename = URLEncoder.encode(path.getFileName().toString(), StandardCharsets.UTF_8)
+                .replace("+", "%20");
+        String contentDisposition = safeDisposition + "; filename*=UTF-8''" + filename;
+        long contentLength = resource.contentLength();
+        List<HttpRange> ranges = headers.getRange();
+        if (!ranges.isEmpty()) {
+            HttpRange range = ranges.get(0);
+            long start = range.getRangeStart(contentLength);
+            long end = range.getRangeEnd(contentLength);
+            long rangeLength = end - start + 1;
+            InputStream limited = boundedStream(path, start, rangeLength);
+            return ResponseEntity.status(HttpStatus.PARTIAL_CONTENT)
+                    .contentType(mediaType)
+                    .header(HttpHeaders.ACCEPT_RANGES, "bytes")
+                    .header(HttpHeaders.CONTENT_RANGE, "bytes " + start + "-" + end + "/" + contentLength)
+                    .header(HttpHeaders.CONTENT_DISPOSITION, contentDisposition)
+                    .contentLength(rangeLength)
+                    .body(new InputStreamResource(limited));
+        }
+        return ResponseEntity.ok()
+                .contentType(mediaType)
+                .header(HttpHeaders.ACCEPT_RANGES, "bytes")
+                .header(HttpHeaders.CONTENT_DISPOSITION, contentDisposition)
+                .contentLength(contentLength)
+                .body(resource);
+    }
+
+    private static InputStream boundedStream(Path path, long start, long length) throws IOException {
+        InputStream source = Files.newInputStream(path);
+        try {
+            if (start > 0) source.skipNBytes(start);
+        } catch (IOException ex) {
+            source.close();
+            throw ex;
+        }
+        return new java.io.FilterInputStream(source) {
+            private long left = length;
+
+            @Override
+            public int read() throws IOException {
+                if (left <= 0) return -1;
+                int b = super.read();
+                if (b >= 0) left--;
+                return b;
+            }
+
+            @Override
+            public int read(byte[] buffer, int offset, int len) throws IOException {
+                if (left <= 0) return -1;
+                int read = super.read(buffer, offset, (int) Math.min(len, left));
+                if (read > 0) left -= read;
+                return read;
+            }
+        };
+    }
+}

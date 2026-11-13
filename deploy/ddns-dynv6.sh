@@ -1,0 +1,32 @@
+#!/bin/bash
+# 向 dynv6 上报 J3160 当前稳定 IPv6 GUA + 公网 IPv4（PD 前缀随光猫/路由重启轮换，必须动态上报）
+# token: /vol1/smarthome/secrets/dynv6.token (chmod 600)；cron: TJ 用户每 5 分钟
+set -u
+IF=${IFACE:-enp2s0}
+ZONE=j3160-x7k2m9.dns.army
+TOKEN_FILE=/vol1/smarthome/secrets/dynv6.token
+LOG=/vol1/smarthome/logs/ddns.log
+install -d -m 755 /vol1/smarthome/logs 2>/dev/null
+
+V6=$(ip -6 -o addr show dev "$IF" scope global | grep -v temporary | grep -v deprecated \
+  | awk '{print $4}' | cut -d/ -f1 | grep 'ff:fe' | head -1)
+[ -z "$V6" ] && V6=$(ip -6 -o addr show dev "$IF" scope global | grep -v temporary | grep -v deprecated \
+  | awk '{print $4}' | cut -d/ -f1 | head -1)
+if [ -z "$V6" ]; then
+  echo "$(date '+%F %T') ERR no global v6 on $IF" >>"$LOG"
+  exit 1
+fi
+
+TOKEN=$(cat "$TOKEN_FILE")
+URL="https://dynv6.com/api/update?zone=$ZONE&token=$TOKEN&ipv6=$V6&ipv4=auto"
+# RC 必须在 curl 之后立刻取：$(date ...) 这类命令替换会把 $? 重置成 0，导致失败被记成成功
+RESP=$(curl -fsS -m 30 "$URL" 2>&1)
+RC=$?
+if [ "$RC" -ne 0 ]; then
+  sleep 5
+  RESP=$(curl -fsS -m 30 "$URL" 2>&1)
+  RC=$?
+fi
+echo "$(date '+%F %T') rc=$RC v6=$V6 resp=$RESP" >>"$LOG"
+tail -n 400 "$LOG" >"$LOG.tmp" && mv "$LOG.tmp" "$LOG"
+exit "$RC"

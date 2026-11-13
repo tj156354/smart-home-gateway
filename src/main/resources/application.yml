@@ -1,5 +1,11 @@
 server:
   port: 8090
+  # 开启 gzip 压缩：前端主包 ~481KB 压缩后仅 ~162KB，外网经 Tailscale 免费中继（实测仅数十 KB/s）
+  # 传输量降到约 1/3，是解决外网加载长时间卡在登录页蓝屏的关键。Android WebView 默认带 Accept-Encoding: gzip。
+  compression:
+    enabled: true
+    mime-types: text/html,text/css,text/javascript,application/javascript,application/json,image/svg+xml
+    min-response-size: 1024
 
 spring:
   application:
@@ -14,16 +20,77 @@ spring:
       ddl-auto: update
     show-sql: false
     open-in-view: false
+  servlet:
+    multipart:
+      max-file-size: ${family-space.max-upload-size}
+      max-request-size: ${family-space.max-upload-size}
+      file-size-threshold: 1MB
+      location: ${family-space.directory}/.tmp
   h2:
     console:
-      enabled: true
+      enabled: ${H2_CONSOLE_ENABLED:false}
       path: /h2-console
+
+security:
+  jwt:
+    # 必须通过环境变量注入至少 32 字节的随机值，禁止将真实密钥提交到仓库
+    secret: ${JWT_SECRET}
+    access-expiration-seconds: ${JWT_ACCESS_EXPIRATION:900}
+    refresh-expiration-days: ${JWT_REFRESH_EXPIRATION_DAYS:30}
+  cors-origins: ${CORS_ORIGINS:http://localhost:5173,http://localhost:8090}
+
+home-assistant:
+  url: ${HA_URL:http://127.0.0.1:8123}
+  token: ${HA_TOKEN:}
+  sync-interval-seconds: ${HA_SYNC_INTERVAL:300}
+
+alerts:
+  low-battery-threshold: ${LOW_BATTERY_THRESHOLD:20}
+
+family-space:
+  directory: ${FAMILY_SPACE_DIR:./data/family-space}
+  max-upload-size: ${FAMILY_SPACE_MAX_UPLOAD:4GB}
+  require-mount: ${FAMILY_SPACE_REQUIRE_MOUNT:false}
+
+# 层级文件管理器：APP 中可见的影音文件分区根目录
+file-browser:
+  directory: ${FILE_BROWSER_DIR:./data/family-space}
+  require-mount: ${FILE_BROWSER_REQUIRE_MOUNT:false}
+
+backup:
+  directory: ${BACKUP_DIRECTORY:./data/backups}
+  retention: ${BACKUP_RETENTION:7}
+  database:
+    enabled: ${DATABASE_BACKUP_ENABLED:true}
+    cron: "${DATABASE_BACKUP_CRON:0 15 3 * * *}"
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never
+
+# 外网入口自愈：固定域名直连（dynv6 DDNS + Let's Encrypt）与 Funnel 兜底双向切换
+# keystore 留空则 TLS/302 全部关闭（本地开发默认），生产由 compose 环境变量注入
+ingress:
+  direct-url: ${INGRESS_DIRECT_URL:https://j3160-x7k2m9.dns.army:8443}
+  funnel-base: ${INGRESS_FUNNEL_BASE:https://n1-ha.tailbd9532.ts.net}
+  funnel-host-suffix: ${INGRESS_FUNNEL_HOST_SUFFIX:.ts.net}
+  redirect-enabled: ${INGRESS_REDIRECT_ENABLED:true}
+  health-iface: ${INGRESS_HEALTH_IFACE:enp2s0}
+  tls:
+    port: ${INGRESS_TLS_PORT:8443}
+    keystore: ${INGRESS_TLS_KEYSTORE:}
+    keystore-password: ${SSL_KEYSTORE_PASSWORD:}
 
 # MQTT配置 - 连接本地Mosquitto broker
 mqtt:
   broker: ${MQTT_BROKER:tcp://localhost:1883}
   client-id: ${MQTT_CLIENT_ID:smart-home-gateway}
-  topic-prefix: zigbee2mqtt
+  topic-prefix: ${MQTT_TOPIC_PREFIX:zigbee2mqtt}
 
 # 日志配置
 logging:

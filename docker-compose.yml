@@ -1,6 +1,40 @@
-version: '3.8'
-
 services:
+  gateway:
+    build: .
+    image: smart-home-gateway:local
+    container_name: smart-home-gateway
+    ports:
+      - "8090:8090"
+    environment:
+      JWT_SECRET: ${JWT_SECRET:?请在 .env 中配置至少 32 字节的 JWT_SECRET}
+      HA_URL: ${HA_URL:-http://host.docker.internal:8123}
+      HA_TOKEN: ${HA_TOKEN:?请在 .env 中配置 HA_TOKEN}
+      MQTT_BROKER: tcp://mosquitto:1883
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8090}
+      DATABASE_URL: jdbc:h2:file:/app/data/smarthome
+      BACKUP_DIRECTORY: /app/data/backups
+      BACKUP_RETENTION: ${BACKUP_RETENTION:-7}
+      DATABASE_BACKUP_ENABLED: ${DATABASE_BACKUP_ENABLED:-true}
+      # 家庭空间：外接硬盘挂载点，硬盘未挂载时 require-mount 使空间降级而不影响智能家居
+      FAMILY_SPACE_DIR: /app/family-space
+      FAMILY_SPACE_REQUIRE_MOUNT: ${FAMILY_SPACE_REQUIRE_MOUNT:-true}
+      FAMILY_SPACE_MAX_UPLOAD: ${FAMILY_SPACE_MAX_UPLOAD:-4GB}
+    volumes:
+      - ./data:/app/data
+      # N1 外接硬盘：ext4 + fstab 按 UUID 挂载到 /mnt/family 并加 nofail
+      - /mnt/family:/app/family-space
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - mosquitto
+    mem_limit: 640m
+    pids_limit: 160
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=64m
+    restart: unless-stopped
+
   # MQTT Broker - 消息中间件
   mosquitto:
     image: eclipse-mosquitto:2

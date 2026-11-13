@@ -1,0 +1,20 @@
+services:
+  gateway:
+    # 不再 docker build：改用现成镜像 + jar 卷挂载，更新只需替换 app.jar 后重启容器，
+    # 避免每次构建在 eMMC 上叠一层 60MB 镜像层撑爆 8G 空间。
+    image: gw:latest
+    container_name: smart-home-gateway
+    restart: unless-stopped
+    network_mode: host
+    env_file: .env
+    volumes:
+      - /root/smart-home/gateway-app/app.jar:/app/app.jar:ro
+      - /root/smart-home/gateway-data:/app/data
+      - /root/apk-share:/app/apk:ro
+      - type: bind
+        source: /mnt
+        target: /mnt
+        bind:
+          propagation: rslave
+    environment:
+      - TZ=Asia/Shanghai

@@ -1,0 +1,20 @@
+version: '3.8'
+
+# 全屋广告拦截 - AdGuard Home（待办议题 1.1）
+# 部署位置：N1 ~/smart-home/docker-compose-adguard.yml
+# 数据目录：~/smart-home/adguardhome/{work,conf}
+# 管理面板：http://<N1_IP>:3000（初始化向导完成后为日常入口）
+# DNS 端口：53（TCP/UDP），上游 DNS：阿里 223.5.5.5 / DNSPod 119.29.29.29
+# 全屋生效方式：BE3600PRO 路由器后台将 DNS 指向 N1（家里固定 192.168.31.183，2026-10-31 网段迁移后）
+services:
+  adguardhome:
+    image: adguard/adguardhome:latest
+    container_name: adguardhome
+    ports:
+      - "53:53/tcp"      # DNS
+      - "53:53/udp"      # DNS
+      - "3000:3000"      # 管理面板（初始化向导）
+    volumes:
+      - ./adguardhome/work:/opt/adguardhome/work
+      - ./adguardhome/conf:/opt/adguardhome/conf
+    restart: unless-stopped

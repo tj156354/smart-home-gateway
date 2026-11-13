@@ -5,6 +5,7 @@ import com.smarthome.model.DeviceState;
 import com.smarthome.model.DeviceType;
 import com.smarthome.service.DeviceService;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -15,7 +16,7 @@ import java.util.Map;
  */
 @RestController
 @RequestMapping("/api/devices")
-@CrossOrigin(origins = "*")
+@PreAuthorize("hasAnyRole('MASTER','ADMIN')")
 public class DeviceController {
 
     private final DeviceService deviceService;

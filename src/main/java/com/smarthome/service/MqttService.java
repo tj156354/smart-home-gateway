@@ -53,6 +53,31 @@ public class MqttService {
     }
 
     /**
+     * 发布自定义 MQTT 消息，供自动化动作使用。
+     */
+    public void publish(String topic, Object payload) {
+        if (topic == null || topic.isBlank()) throw new IllegalArgumentException("MQTT topic 不能为空");
+        try {
+            String body;
+            if (payload instanceof String text) {
+                body = text;
+            } else if (payload instanceof com.fasterxml.jackson.databind.JsonNode node && node.isTextual()) {
+                body = node.asText();
+            } else {
+                body = objectMapper.writeValueAsString(payload);
+            }
+            Message<String> message = MessageBuilder.withPayload(body)
+                    .setHeader(MqttHeaders.TOPIC, topic)
+                    .setHeader(MqttHeaders.QOS, 1)
+                    .build();
+            mqttOutboundHandler.handleMessage(message);
+            log.info("已发布 MQTT 消息: topic={}", topic);
+        } catch (Exception ex) {
+            throw new IllegalStateException("发送 MQTT 消息失败", ex);
+        }
+    }
+
+    /**
      * 请求设备上报当前状态
      */
     public void requestDeviceState(String deviceName) {

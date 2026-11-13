@@ -1,0 +1,593 @@
+package com.smarthome.service;
+
+import jakarta.annotation.PostConstruct;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
+
+import javax.imageio.ImageIO;
+import javax.imageio.ImageReadParam;
+import javax.imageio.ImageReader;
+import javax.imageio.stream.ImageInputStream;
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
+import java.awt.image.BufferedImage;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileStore;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
+import java.security.SecureRandom;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Stream;
+import java.util.zip.Deflater;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
+
+/**
+ * 层级文件管理器：以配置目录（影音文件分区）为根，提供浏览/新建/删除/上传/下载/缩略图/预览能力。
+ * 与原 FamilySpaceService（数据库索引式共享空间）相互独立，直接按真实路径操作磁盘。
+ */
+@Service
+public class FileBrowserService {
+    private static final long TICKET_TTL_SECONDS = 300;
+    private static final int MAX_ZIP_FILES = 200;
+
+    private final Path root;
+    private final boolean requireMount;
+    private final Map<String, Ticket> tickets = new ConcurrentHashMap<>();
+    private final Map<String, ZipTicket> zipTickets = new ConcurrentHashMap<>();
+    private final SecureRandom random = new SecureRandom();
+
+    public FileBrowserService(@Value("${file-browser.directory:./data/family-space}") String directory,
+                              @Value("${file-browser.require-mount:false}") boolean requireMount) {
+        this.root = Paths.get(directory).toAbsolutePath().normalize();
+        this.requireMount = requireMount;
+    }
+
+    @PostConstruct
+    void prepareDirectories() {
+        try {
+            Files.createDirectories(root);
+            Files.createDirectories(tempDir());
+            Files.createDirectories(thumbDir());
+            Files.createDirectories(previewDir());
+        } catch (IOException ex) {
+            // 外接硬盘未连接等场景不应阻止网关启动，状态接口会报告降级。
+        }
+    }
+
+    public Path root() {
+        return root;
+    }
+
+    public Path tempDir() {
+        return root.resolve(".tmp");
+    }
+
+    public Path thumbDir() {
+        return root.resolve(".thumbs");
+    }
+
+    public Path previewDir() {
+        return root.resolve(".previews");
+    }
+
+    public StatusView status() {
+        // 根目录是「多盘容器」（如 /mnt/usb），每块外接盘挂在它下面的一个子目录里。
+        // requireMount=true（生产）：在线盘 = root 下源设备仍存在的挂载点，有一块即可用；
+        // requireMount=false（本地开发）：退化为单目录判断。
+        List<Path> drives = aliveDriveMounts();
+        boolean available;
+        long total = 0;
+        long free = 0;
+        int driveCount;
+        if (requireMount) {
+            available = Files.isDirectory(root) && !drives.isEmpty();
+            driveCount = drives.size();
+            for (Path drive : drives) {
+                try {
+                    FileStore store = Files.getFileStore(drive);
+                    total += store.getTotalSpace();
+                    free += store.getUsableSpace();
+                } catch (IOException | RuntimeException ignored) {
+                    // 单块盘容量读取失败不影响整体可用性。
+                }
+            }
+        } else {
+            available = Files.isDirectory(root) && Files.isWritable(root);
+            driveCount = available ? 1 : 0;
+            if (available) {
+                try {
+                    FileStore store = Files.getFileStore(root);
+                    total = store.getTotalSpace();
+                    free = store.getUsableSpace();
+                } catch (IOException ignored) {
+                    // 容量读取失败不影响可用性判断。
+                }
+            }
+        }
+        return new StatusView(available, root.toString(), total, free, driveCount, available ? ""
+                : "未检测到已连接的外接硬盘，智能家居其他功能不受影响。");
+    }
+
+    /**
+     * 列出 root 下所有「源设备仍存在」的挂载点，即当前在线的外接盘。
+     * 硬盘拔出后旧挂载项会残留在 /proc/mounts，必须校验源设备节点还在，
+     * 否则访问失效的 FUSE 挂载点会把请求挂死十几秒再报 I/O 错误。
+     * 只读 /proc/mounts 与 stat 设备节点，纯内存/procfs 操作，零挂死风险。
+     */
+    private List<Path> aliveDriveMounts() {
+        List<Path> result = new ArrayList<>();
+        Path mounts = Paths.get("/proc/mounts");
+        if (!Files.isReadable(mounts)) return result; // 非 Linux（本地开发）直接返回空
+        // 容器内 /dev 是精简的、没有宿主机块设备节点，不能用 Files.exists(/dev/sdX) 判断盘是否还在；
+        // 改用全局的 /proc/partitions（块层不随容器命名空间隔离，容器内亦可读）校验源分区是否仍在线。
+        Set<String> partitions = blockPartitions();
+        String prefix = root + "/";
+        // 同一源设备去重：挂载脚本竞态可能留下同名叠挂或 _sdb1 后缀的重复挂载点，
+        // 按挂载条目统计会把同一块盘的容量算多次（总容量翻倍），只保留首个挂载点（即无后缀正规目录）。
+        Set<String> seenSources = new HashSet<>();
+        try (Stream<String> lines = Files.lines(mounts)) {
+            lines.map(line -> line.split(" "))
+                    .filter(parts -> parts.length > 1 && parts[1].startsWith(prefix))
+                    .filter(parts -> deviceAlive(parts[0], partitions))
+                    .filter(parts -> seenSources.add(parts[0]))
+                    .forEach(parts -> result.add(Paths.get(parts[1])));
+        } catch (IOException ex) {
+            // 读取失败按「无在线盘」处理，接口会降级为 503。
+        }
+        return result;
+    }
+
+    /** 读取 /proc/partitions 中的分区名集合（如 sda1、sdb2），块层全局可见，容器内亦可读。 */
+    private Set<String> blockPartitions() {
+        Set<String> names = new HashSet<>();
+        Path partitions = Paths.get("/proc/partitions");
+        if (!Files.isReadable(partitions)) return names;
+        try (Stream<String> lines = Files.lines(partitions)) {
+            lines.map(line -> line.trim().split("\\s+"))
+                    .filter(parts -> parts.length >= 4)
+                    .forEach(parts -> names.add(parts[3]));
+        } catch (IOException ignored) {
+            // 读取失败返回空集合，deviceAlive 会回退到 /dev 节点探测。
+        }
+        return names;
+    }
+
+    /** 源设备是否仍在线：优先查 /proc/partitions；读不到分区表时回退探测 /dev 节点。 */
+    private boolean deviceAlive(String source, Set<String> partitions) {
+        if (!source.startsWith("/dev/")) return true; // tmpfs 等非块设备挂载视为在线
+        String base = source.substring(source.lastIndexOf('/') + 1);
+        if (!partitions.isEmpty()) return partitions.contains(base);
+        return Files.exists(Paths.get(source));
+    }
+
+    private void requireAvailable() {
+        StatusView current = status();
+        if (!current.available()) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, current.message());
+        }
+    }
+
+    /** 安全解析相对路径，杜绝路径穿越。 */
+    public Path resolve(String rel) {
+        String clean = rel == null ? "" : rel.replace('\\', '/').trim();
+        while (clean.startsWith("/")) clean = clean.substring(1);
+        Path target = root.resolve(clean).normalize();
+        if (!target.startsWith(root)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "非法路径");
+        }
+        return target;
+    }
+
+    private String relOf(Path path) {
+        String rel = root.relativize(path).toString().replace('\\', '/');
+        return rel;
+    }
+
+    public List<Entry> list(String rel) {
+        requireAvailable();
+        Path dir = resolve(rel);
+        if (!Files.isDirectory(dir)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "目录不存在");
+        }
+        List<Entry> entries = new ArrayList<>();
+        try (Stream<Path> stream = Files.list(dir)) {
+            stream.forEach(path -> {
+                String name = path.getFileName().toString();
+                if (name.startsWith(".") || isSystemName(name)) return; // 隐藏 .tmp/.thumbs 及 Windows 系统目录
+                boolean isDir = Files.isDirectory(path);
+                long size = 0;
+                long modified = 0;
+                try {
+                    if (!isDir) size = Files.size(path);
+                    modified = Files.getLastModifiedTime(path).toMillis();
+                } catch (IOException ignored) {
+                    // 单个文件读取失败不影响整目录列举。
+                }
+                entries.add(new Entry(name, relOf(path), isDir, size, modified,
+                        isDir ? "dir" : kindOf(name)));
+            });
+        } catch (IOException | UncheckedIOException ex) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "存储离线，读取目录失败（硬盘可能未连接）", ex);
+        }
+        entries.sort(Comparator.comparing((Entry e) -> !e.dir())
+                .thenComparing(e -> e.name().toLowerCase(Locale.ROOT)));
+        return entries;
+    }
+
+    public Entry mkdir(String rel, String name) {
+        requireAvailable();
+        String clean = sanitizeName(name);
+        Path parent = resolve(rel);
+        if (!Files.isDirectory(parent)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "上级目录不存在");
+        }
+        Path target = parent.resolve(clean).normalize();
+        if (!target.startsWith(root)) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "非法路径");
+        if (Files.exists(target)) throw new IllegalArgumentException("同名文件或文件夹已存在");
+        try {
+            Files.createDirectory(target);
+        } catch (IOException ex) {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "创建文件夹失败", ex);
+        }
+        return new Entry(clean, relOf(target), true, 0, System.currentTimeMillis(), "dir");
+    }
+
+    public void delete(String rel) {
+        requireAvailable();
+        if (rel == null || rel.isBlank()) {
+            throw new IllegalArgumentException("不能删除根目录");
+        }
+        Path target = resolve(rel);
+        if (!target.startsWith(root) || target.equals(root)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "非法路径");
+        }
+        if (!Files.exists(target)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "文件或文件夹不存在");
+        }
+        try {
+            deleteRecursive(target);
+            // 顺带清理缓存
+            Files.deleteIfExists(thumbDir().resolve(cacheKey(rel) + ".png"));
+            Files.deleteIfExists(previewDir().resolve(cacheKey(rel) + ".jpg"));
+        } catch (IOException ex) {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "删除失败", ex);
+        }
+    }
+
+    private void deleteRecursive(Path path) throws IOException {
+        if (Files.isDirectory(path)) {
+            try (Stream<Path> children = Files.list(path)) {
+                for (Path child : children.toList()) deleteRecursive(child);
+            }
+        }
+        Files.deleteIfExists(path);
+    }
+
+    /** 上传：临时文件落盘后原子移动到目标目录。conflict 控制重名策略：
+     *  rename=自动追加序号（默认）、overwrite=覆盖同名文件、skip=跳过不写入（返回 null）。 */
+    public Entry upload(String rel, Path temp, String originalName, String conflict) {
+        requireAvailable();
+        Path dir = resolve(rel);
+        if (!Files.isDirectory(dir)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "目标目录不存在");
+        }
+        String base = sanitizeName(originalName);
+        Path exact = dir.resolve(base).normalize();
+        if (!exact.startsWith(root)) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "非法路径");
+        boolean exists = Files.exists(exact);
+        if (exists && "skip".equalsIgnoreCase(conflict)) return null;
+        // overwrite 且重名时直接用同名目标：ATOMIC_MOVE 会抛 FileAlreadyExists，
+        // 下方 catch 回退到 moveReplacing（REPLACE_EXISTING）完成覆盖。
+        Path target = (exists && "overwrite".equalsIgnoreCase(conflict)) ? exact : uniqueTarget(dir, base);
+        try {
+            Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE);
+        } catch (AtomicMoveNotSupportedException ex) {
+            moveReplacing(temp, target);
+        } catch (IOException ex) {
+            moveReplacing(temp, target);
+        }
+        long size;
+        try {
+            size = Files.size(target);
+        } catch (IOException ex) {
+            size = 0;
+        }
+        return new Entry(target.getFileName().toString(), relOf(target), false, size,
+                System.currentTimeMillis(), kindOf(target.getFileName().toString()));
+    }
+
+    private void moveReplacing(Path temp, Path target) {
+        try {
+            Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException ex) {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "文件保存失败", ex);
+        }
+    }
+
+    private Path uniqueTarget(Path dir, String base) {
+        Path candidate = dir.resolve(base).normalize();
+        if (!candidate.startsWith(root)) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "非法路径");
+        if (!Files.exists(candidate)) return candidate;
+        String name = base;
+        String ext = "";
+        int dot = base.lastIndexOf('.');
+        if (dot > 0) {
+            name = base.substring(0, dot);
+            ext = base.substring(dot);
+        }
+        for (int i = 1; i < 10000; i++) {
+            Path next = dir.resolve(name + "(" + i + ")" + ext).normalize();
+            if (next.startsWith(root) && !Files.exists(next)) return next;
+        }
+        throw new IllegalArgumentException("无法生成唯一文件名");
+    }
+
+    /** 供 <img>/<video> 直连的一次性票据。 */
+    public String issueTicket(String rel) {
+        purgeTickets();
+        Path target = resolve(rel);
+        if (!Files.isRegularFile(target)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "文件不存在");
+        }
+        byte[] bytes = new byte[32];
+        random.nextBytes(bytes);
+        String token = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+        tickets.put(token, new Ticket(rel, Instant.now().plusSeconds(TICKET_TTL_SECONDS)));
+        return token;
+    }
+
+    public Path requireTicket(String token) {
+        Ticket ticket = token == null ? null : tickets.get(token);
+        if (ticket == null || ticket.expiresAt().isBefore(Instant.now())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "媒体票据无效或已过期");
+        }
+        Path path = resolve(ticket.rel());
+        if (!Files.isRegularFile(path)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "文件不存在");
+        }
+        return path;
+    }
+
+    private void purgeTickets() {
+        Instant now = Instant.now();
+        tickets.entrySet().removeIf(entry -> entry.getValue().expiresAt().isBefore(now));
+        zipTickets.entrySet().removeIf(entry -> entry.getValue().expiresAt().isBefore(now));
+    }
+
+    /** 批量下载票据：一次性，换取将多个文件打包为 zip 流式下载的资格。 */
+    public String issueZipTicket(List<String> rels) {
+        purgeTickets();
+        if (rels == null || rels.isEmpty()) throw new IllegalArgumentException("未选择文件");
+        if (rels.size() > MAX_ZIP_FILES) throw new IllegalArgumentException("一次最多打包 " + MAX_ZIP_FILES + " 个文件");
+        List<String> cleaned = new ArrayList<>();
+        Set<String> dedup = new HashSet<>();
+        for (String rel : rels) {
+            Path target = resolve(rel);
+            if (!Files.isRegularFile(target)) {
+                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "文件不存在：" + rel);
+            }
+            String key = relOf(target);
+            if (dedup.add(key)) cleaned.add(key);
+        }
+        byte[] bytes = new byte[32];
+        random.nextBytes(bytes);
+        String token = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+        zipTickets.put(token, new ZipTicket(List.copyOf(cleaned), Instant.now().plusSeconds(TICKET_TTL_SECONDS)));
+        return token;
+    }
+
+    /** 消费一次性 zip 票据，把选中文件边读边写入目标流（即 HTTP 响应体），不在内存/磁盘落地整包。
+     * 媒体文件已高度压缩，zip 用 NO_COMPRESSION 仅封装，避免浪费主机 CPU。 */
+    public void writeZip(String token, java.io.OutputStream out) throws IOException {
+        ZipTicket ticket = token == null ? null : zipTickets.remove(token);
+        if (ticket == null || ticket.expiresAt().isBefore(Instant.now())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "打包票据无效或已过期");
+        }
+        Set<String> usedNames = new HashSet<>();
+        ZipOutputStream zip = new ZipOutputStream(out);
+        zip.setLevel(Deflater.NO_COMPRESSION);
+        try {
+            for (String rel : ticket.rels()) {
+                Path path = resolve(rel);
+                if (!Files.isRegularFile(path)) {
+                    throw new ResponseStatusException(HttpStatus.NOT_FOUND, "文件不存在：" + rel);
+                }
+                zip.putNextEntry(new ZipEntry(uniqueEntryName(usedNames, path.getFileName().toString())));
+                Files.copy(path, zip);
+                zip.closeEntry();
+            }
+            zip.finish();
+        } finally {
+            try {
+                zip.close();
+            } catch (IOException ignored) {
+                // 响应流可能已被客户端中断，封装失败无需再抛。
+            }
+        }
+    }
+
+    /** zip 内重名文件自动追加序号，与硬盘上 uniqueTarget 的命名习惯一致。 */
+    private static String uniqueEntryName(Set<String> used, String name) {
+        if (used.add(name)) return name;
+        int dot = name.lastIndexOf('.');
+        String base = dot > 0 ? name.substring(0, dot) : name;
+        String ext = dot > 0 ? name.substring(dot) : "";
+        for (int i = 1; i < 10000; i++) {
+            String candidate = base + "(" + i + ")" + ext;
+            if (used.add(candidate)) return candidate;
+        }
+        return base + "_" + System.nanoTime() + ext;
+    }
+
+    /** 网格缩略图（max 320px PNG），仅图片可用。 */
+    public Path thumbnail(String rel) throws IOException {
+        return scaledImage(rel, 320, thumbDir(), "png");
+    }
+
+    /** 照片低清预览（max 1280px JPEG），减少手机流量与解码压力。 */
+    public Path preview(String rel) throws IOException {
+        return scaledImage(rel, 1280, previewDir(), "jpg");
+    }
+
+    private Path scaledImage(String rel, int max, Path cacheDir, String format) throws IOException {
+        Path source = resolve(rel);
+        if (!Files.isRegularFile(source)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "文件不存在");
+        }
+        if (!kindOf(source.getFileName().toString()).equals("image")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "该文件不支持图片预览");
+        }
+        Files.createDirectories(cacheDir);
+        String ext = format.equals("png") ? ".png" : ".jpg";
+        Path cached = cacheDir.resolve(cacheKey(rel) + ext).normalize();
+        if (!cached.startsWith(root)) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "非法路径");
+        if (Files.exists(cached)
+                && Files.getLastModifiedTime(cached).compareTo(Files.getLastModifiedTime(source)) >= 0) {
+            return cached;
+        }
+        try (ImageInputStream iis = ImageIO.createImageInputStream(source.toFile())) {
+            if (iis == null) {
+                throw new ResponseStatusException(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "图片无法解析");
+            }
+            Iterator<ImageReader> readers = ImageIO.getImageReaders(iis);
+            if (!readers.hasNext()) {
+                throw new ResponseStatusException(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "图片无法解析");
+            }
+            ImageReader reader = readers.next();
+            try {
+                reader.setInput(iis, true, true);
+                int srcW = reader.getWidth(0);
+                int srcH = reader.getHeight(0);
+                // 选择 2 的幂次抽样倍率，让解码出的图已接近目标尺寸，避免整张大图解码占用过多内存
+                int sub = 1;
+                while (sub * 2 <= 8 && Math.max(srcW, srcH) / (sub * 2) >= max) sub *= 2;
+                ImageReadParam param = reader.getDefaultReadParam();
+                if (sub > 1) param.setSourceSubsampling(sub, sub, 0, 0);
+                BufferedImage decoded = reader.read(0, param);
+                if (decoded == null) {
+                    throw new ResponseStatusException(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "图片无法解析");
+                }
+                double scale = Math.min(1.0, max / (double) Math.max(decoded.getWidth(), decoded.getHeight()));
+                int width = Math.max(1, (int) (decoded.getWidth() * scale));
+                int height = Math.max(1, (int) (decoded.getHeight() * scale));
+                BufferedImage scaled = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+                Graphics2D graphics = scaled.createGraphics();
+                graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
+                        RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                graphics.drawImage(decoded, 0, 0, width, height, null);
+                graphics.dispose();
+                decoded.flush();
+                ImageIO.write(scaled, format, cached.toFile());
+                scaled.flush();
+            } finally {
+                reader.dispose();
+            }
+        }
+        return cached;
+    }
+
+    public String contentType(String rel) {
+        Path path = resolve(rel);
+        return guessContentType(path);
+    }
+
+    public String contentTypeFor(Path path) {
+        return guessContentType(path);
+    }
+
+    private String guessContentType(Path path) {
+        String ext = extension(path.getFileName().toString());
+        return switch (ext) {
+            case ".jpg", ".jpeg" -> "image/jpeg";
+            case ".png" -> "image/png";
+            case ".gif" -> "image/gif";
+            case ".webp" -> "image/webp";
+            case ".bmp" -> "image/bmp";
+            case ".mp4" -> "video/mp4";
+            case ".mov" -> "video/quicktime";
+            case ".mkv" -> "video/x-matroska";
+            case ".avi" -> "video/x-msvideo";
+            case ".3gp" -> "video/3gpp";
+            case ".webm" -> "video/webm";
+            case ".lrf" -> "video/mp4"; // DJI 低清代理文件，实为 MP4 容器
+            case ".mp3" -> "audio/mpeg";
+            case ".wav" -> "audio/wav";
+            case ".pdf" -> "application/pdf";
+            case ".txt" -> "text/plain";
+            default -> "application/octet-stream";
+        };
+    }
+
+    public static String kindOf(String name) {
+        String ext = extensionOf(name);
+        return switch (ext) {
+            case ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".heic", ".heif" -> "image";
+            case ".mp4", ".mov", ".mkv", ".avi", ".3gp", ".wmv", ".flv", ".webm", ".m4v", ".lrf" -> "video";
+            case ".mp3", ".wav", ".aac", ".flac", ".m4a", ".ogg" -> "audio";
+            case ".pdf" -> "pdf";
+            default -> "other";
+        };
+    }
+
+        /** Windows 在 NTFS 盘上自动创建的系统目录，不对用户展示。 */
+        private static boolean isSystemName(String name) {
+            String lower = name.toLowerCase(Locale.ROOT);
+            return lower.equals("system volume information") || lower.startsWith("$recycle");
+        }
+    
+    private static String extension(String name) {
+        return extensionOf(name);
+    }
+
+    private static String extensionOf(String name) {
+        if (name == null) return "";
+        int dot = name.lastIndexOf('.');
+        if (dot < 0 || dot == name.length() - 1) return "";
+        String ext = name.substring(dot).toLowerCase(Locale.ROOT);
+        return ext.matches("\\.[a-z0-9]{1,10}") ? ext : "";
+    }
+
+    private String sanitizeName(String name) {
+        String clean = name == null ? "" : name.trim();
+        clean = clean.replace('/', '_').replace('\\', '_');
+        if (clean.isEmpty() || clean.equals(".") || clean.equals("..")) {
+            throw new IllegalArgumentException("名称不合法");
+        }
+        if (clean.length() > 120) throw new IllegalArgumentException("名称过长（最多 120 字符）");
+        return clean;
+    }
+
+    private String cacheKey(String rel) {
+        String clean = rel == null ? "" : rel.replace('\\', '/');
+        long h = 1125899906842597L;
+        for (int i = 0; i < clean.length(); i++) h = 31 * h + clean.charAt(i);
+        return Long.toHexString(h) + "_" + clean.length();
+    }
+
+    public record Entry(String name, String path, boolean dir, long size, long modified, String kind) {}
+
+    public record StatusView(boolean available, String directory, long totalSpace, long freeSpace,
+                             int driveCount, String message) {}
+
+    private record Ticket(String rel, Instant expiresAt) {}
+
+    private record ZipTicket(List<String> rels, Instant expiresAt) {}
+}

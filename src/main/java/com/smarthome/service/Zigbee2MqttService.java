@@ -28,13 +28,16 @@ public class Zigbee2MqttService {
     private final DeviceRepository deviceRepository;
     private final DeviceStateHandler deviceStateHandler;
     private final ObjectMapper objectMapper;
+    private final AutomationEngine automations;
 
     public Zigbee2MqttService(DeviceRepository deviceRepository,
                               DeviceStateHandler deviceStateHandler,
-                              ObjectMapper objectMapper) {
+                              ObjectMapper objectMapper,
+                              AutomationEngine automations) {
         this.deviceRepository = deviceRepository;
         this.deviceStateHandler = deviceStateHandler;
         this.objectMapper = objectMapper;
+        this.automations = automations;
     }
 
     /**
@@ -60,6 +63,9 @@ public class Zigbee2MqttService {
                 handleBridgeMessage(topic, payload);
             } else {
                 handleDeviceMessage(topic, payload);
+            }
+            if (!topic.endsWith("/set") && !topic.endsWith("/get")) {
+                automations.onMqttMessage(topic, payload);
             }
         } catch (Exception e) {
             log.warn("处理MQTT消息异常(已忽略): {}", e.getMessage());

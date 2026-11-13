@@ -1,0 +1,102 @@
+# /vol1/smarthome/compose.yaml —— J3160(fnOS) 智能家居统一编排入口
+# 起栈：sudo docker compose -f /vol1/smarthome/compose.yaml up -d gateway mosquitto homeassistant
+# Zigbee 棒就位后：... up -d --profile zigbee zigbee2mqtt
+# 割接时启用 tailscale：... up -d --profile cut tailscale
+# 全部 host 网络：端口与 N1 现生产一致（8090/8123/1883/9001），并联期靠 IP 区分（.164 vs .183）
+#
+# 为什么每个服务都写死 dns：容器启动时 Docker 会抓一份主机 /etc/resolv.conf 且之后不再更新。
+# 主机重启时 docker 起得比 NetworkManager/resolvconf 早，抓到的是只有注释的空文件 → 容器零 nameserver、
+# 所有按域名出网的请求全挂（2026-11-13 实测：gateway/HA/mosquitto/tailscale/webterm 全中，
+# 表现为健康门控每 60s 报 java.net.ConnectException、容器内 curl rc=6）。写死公共 DNS 即免疫该竞态。
+name: smarthome
+services:
+  gateway:
+    image: gw:latest
+    container_name: smart-home-gateway
+    restart: unless-stopped
+    network_mode: host
+    dns:
+      - 223.5.5.5
+      - 2400:3200::1
+      - 119.29.29.29
+    env_file: gateway/.env
+    volumes:
+      - /vol1/smarthome/gateway/app.jar:/app/app.jar:ro
+      - /vol1/smarthome/secrets:/app/secrets:ro
+      - /vol1/smarthome/gateway/config:/app/config
+      - /vol1/smarthome/gateway/data:/app/data
+      - /vol1/smarthome/gateway/logs:/app/logs
+      - /vol1/smarthome/apk:/app/apk:ro
+      - type: bind
+        source: /mnt
+        target: /mnt
+        bind:
+          propagation: rslave
+    environment:
+      - TZ=Asia/Shanghai
+
+  homeassistant:
+    image: home-assistant/home-assistant:stable
+    container_name: homeassistant
+    restart: unless-stopped
+    network_mode: host
+    dns:
+      - 223.5.5.5
+      - 2400:3200::1
+      - 119.29.29.29
+    volumes:
+      - /vol1/smarthome/homeassistant/config:/config
+    environment:
+      - TZ=Asia/Shanghai
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: mosquitto
+    restart: unless-stopped
+    network_mode: host
+    dns:
+      - 223.5.5.5
+      - 2400:3200::1
+      - 119.29.29.29
+    volumes:
+      - /vol1/smarthome/mosquitto/config:/mosquitto/config
+      - /vol1/smarthome/mosquitto/data:/mosquitto/data
+      - /vol1/smarthome/mosquitto/log:/mosquitto/log
+
+  zigbee2mqtt:
+    image: koenkk/zigbee2mqtt:latest
+    container_name: zigbee2mqtt
+    restart: unless-stopped
+    network_mode: host
+    profiles: ["zigbee"]
+    dns:
+      - 223.5.5.5
+      - 2400:3200::1
+      - 119.29.29.29
+    volumes:
+      - /vol1/smarthome/zigbee2mqtt/data:/app/data
+      - /run/udev:/run/udev:ro
+    environment:
+      - TZ=Asia/Shanghai
+
+  tailscale:
+    image: tailscale/tailscale:stable
+    container_name: tailscale
+    restart: unless-stopped
+    network_mode: host
+    profiles: ["cut"]
+    dns:
+      - 223.5.5.5
+      - 2400:3200::1
+      - 119.29.29.29
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    environment:
+      - TS_STATE_DIR=/var/lib/tailscale
+      - TS_EXTRA_ARGS=--accept-dns=false --hostname=n1-ha
+      - TZ=Asia/Shanghai
+    volumes:
+      - /vol1/smarthome/tailscale:/var/lib/tailscale

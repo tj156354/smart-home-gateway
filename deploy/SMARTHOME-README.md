@@ -1,0 +1,33 @@
+# 智能家居系统目录地图（J3160 / fnOS）
+
+本目录 /vol1/smarthome 是整个智能家居系统的**唯一根目录**，所有业务文件只在这里。
+分工界限：飞牛管机器（存储池/系统/Docker 引擎），smarthome 管业务（容器/配置/数据/备份）。
+
+## 目录结构
+- compose.yaml　　　唯一编排入口：docker compose up -d / down / ps / logs
+- gateway/　　　　　自研网关（APP 后端）
+  - app.jar　　　　　程序本体（前端页面打包在 jar 内）；更新=替换此文件+restart
+  - Dockerfile.runtime　精简运行时镜像构建文件（镜像只含 JRE）
+  - config/　　　　　外置配置目录（application.yml 等，改配置免重新打包）
+  - data/　　　　　　数据库（H2）与自动备份
+  - logs/　　　　　　日志目录
+- homeassistant/　　Home Assistant 配置（设备/自动化/界面，自 N1 整体迁移）
+- mosquitto/　　　　MQTT broker 的 config / data / log
+- zigbee2mqtt/　　　Zigbee 网关配置与已配对设备数据
+- tailscale/　　　　外网穿透（Tailscale/Funnel）状态目录
+- backups/　　　　　统一备份区（迁移前 N1 全量备份、日常快照）
+- scripts/　　　　　运维脚本（外接盘挂载、一键备份、看门狗）
+- media -> /mnt/usb　外接 USB 硬盘（家庭照片/视频），按卷标自动挂载
+
+## 日常操作（均在本目录执行）
+- 启停全部：　docker compose up -d　/　docker compose down
+- 更新网关：　替换 gateway/app.jar 后 docker compose restart gateway
+- 看日志：　　docker compose logs -f <服务名>
+- 改配置：　　直接改各服务 config/ 目录下的文件再 restart 对应服务，不要进容器改
+- 全量备份：　scripts/backup.sh（压缩各配置目录到 backups/<日期>/）
+
+## 约定
+1. 新增任何东西都放本根目录下，禁止散落到系统目录
+2. 容器挂载与本目录一一对应，排查问题先来这里
+3. 媒体盘为物理外接设备，挂载点统一 /mnt/usb，本目录仅放符号链接
+4. IP 约定：【2026-10-31 网段迁移】光猫已桥接、小米 BE3600 Pro 主路由拨号，J3160 静态 192.168.31.164（SSH）+ 192.168.31.183（应用），网关 192.168.31.1；旧 192.168.1.x 段作废，N1 退居冷备已退役
