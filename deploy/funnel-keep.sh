@@ -93,7 +93,9 @@ else
 fi
 
 # 节点密钥过期预警（过期后 Funnel 与整个 tailnet 连接一起失效，只能在管理台关闭 Key expiry）
-EXP=$($TS_BIN status --json 2>/dev/null | grep -o '"KeyExpiry":"[^"]*"' | head -1 | cut -d'"' -f4)
+# tailscale 的 JSON 是 "KeyExpiry": "..."（冒号后带空格），别用无空格的死模式匹配，否则会误报 OK
+EXP=$($TS_BIN status --json 2>/dev/null | grep -o '"KeyExpiry"[^,}]*' | head -1 \
+  | sed -E 's/.*"([0-9]{4}-[0-9]{2}-[0-9]{2}T[^"]*)".*/\1/')
 if [ -n "${EXP:-}" ]; then
   EXP_TS=$(date -d "$EXP" +%s 2>/dev/null || echo 0)
   NOW_TS=$(date +%s)
@@ -104,6 +106,10 @@ if [ -n "${EXP:-}" ]; then
       CUR=WARN
     fi
   fi
+elif $TS_BIN status --json 2>/dev/null | grep -q '"KeyExpiry"'; then
+  log "WARN KeyExpiry present but unparsable - check funnel-keep parsing"
+  CUR=WARN
+  EXP="(unparsable)"
 else
   EXP="(no key expiry = OK)"
 fi
