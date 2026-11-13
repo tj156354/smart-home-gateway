@@ -29,7 +29,12 @@ public class SubPathStripFilter extends OncePerRequestFilter {
         String uri = request.getRequestURI();
         if (uri.startsWith(PREFIX + "/")) {
             String stripped = uri.substring(PREFIX.length());
-            chain.doFilter(new PrefixStrippedRequest(request, stripped.isEmpty() ? "/" : stripped), response);
+            if (stripped.equals("/")) {
+                // 根路径不能交给欢迎页处理：它会 forward("index.html")，而相对路径按容器内真实 URI(/app/)
+                // 解析成不存在的 /app/index.html；改成绝对路径又会在包装请求上无限自我转发（StackOverflowError）。
+                stripped = "/index.html";
+            }
+            chain.doFilter(new PrefixStrippedRequest(request, stripped), response);
             return;
         }
         if (uri.equals(PREFIX)) {

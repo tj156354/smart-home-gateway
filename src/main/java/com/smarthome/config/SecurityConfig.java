@@ -36,7 +36,8 @@ public class SecurityConfig {
                 .cors(cors -> {})
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers("/", "/index.html", "/assets/**", "/manifest.webmanifest", "/sw.js", "/workbox-*.js", "/icons/**").permitAll()
+                        // /error 必须放行：否则任何转发到错误页的请求都会被 401 掩盖真实状态码（404/500 全变 401）
+                        .requestMatchers("/", "/index.html", "/error", "/assets/**", "/manifest.webmanifest", "/sw.js", "/workbox-*.js", "/icons/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/auth/status", "/actuator/health", "/download/**", "/api/public/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/files/items/*/content", "/api/fs/content", "/api/fs/zip").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/auth/setup", "/api/auth/login", "/api/auth/refresh").permitAll()
