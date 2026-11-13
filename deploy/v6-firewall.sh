@@ -3,17 +3,25 @@
 # WAN 侧仅开放高位服务端口（8090 网关 / 8443 预留 HTTPS），其余 TCP/UDP 入站全部丢弃；
 # LAN 前缀、链路本地、ICMPv6、已建立连接不受限。幂等：每次重建自有链，可被 cron 周期调用自愈。
 set -u
-IF=${IFACE:-enp2s0}
+# 多接口 failover：按 IFACES 顺序（有线优先）取第一个 /64；拔线无线接管期间必须能从 wlp3s0 取到
+IFACES=${IFACES:-enp2s0 wlp3s0}
 # 动态取当前 /64（PD 前缀随光猫/路由重启轮换，硬编码前缀已失效）：
 # 优先稳定 EUI-64 地址（含 ff:fe），排除 temporary/deprecated，取前四组作为 LAN 放行段
-LAN6=$(ip -6 -o addr show dev "$IF" scope global | grep -v temporary | grep -v deprecated \
-  | awk '{print $4}' | cut -d/ -f1 | grep 'ff:fe' | head -1)
-[ -z "$LAN6" ] && LAN6=$(ip -6 -o addr show dev "$IF" scope global | grep -v temporary | grep -v deprecated \
-  | awk '{print $4}' | cut -d/ -f1 | head -1)
+LAN6=""
+for IF in $IFACES; do
+  CAND=$(ip -6 -o addr show dev "$IF" scope global | grep -v temporary | grep -v deprecated \
+    | awk '{print $4}' | cut -d/ -f1 | grep 'ff:fe' | head -1)
+  [ -z "$CAND" ] && CAND=$(ip -6 -o addr show dev "$IF" scope global | grep -v temporary | grep -v deprecated \
+    | awk '{print $4}' | cut -d/ -f1 | head -1)
+  if [ -n "$CAND" ]; then
+    LAN6="$CAND"
+    break
+  fi
+done
 if [ -n "$LAN6" ]; then
   LAN6=$(printf '%s\n' "$LAN6" | awk -F: '{print $1":"$2":"$3":"$4"::/64"}')
 else
-  echo "WARN: no global IPv6 on $IF, skip LAN accept rule" >&2
+  echo "WARN: no global IPv6 on any of: $IFACES, skip LAN accept rule" >&2
 fi
 PORTS='8090 8443'
 
