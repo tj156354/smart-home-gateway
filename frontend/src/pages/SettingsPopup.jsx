@@ -7,8 +7,9 @@ import { currentEntry, fetchLatestEntry } from '../webupdate'
 
 const SERVER_KEY = 'smart_home_server_url'
 const LAN_URL = 'http://192.168.31.183:8090/'
-// 家宽 IPv6 直连（前缀重启/重拨不轮换，实测稳定）：外网主路线
-const V6_URL = 'http://[240e:35c:3f09:ae00:2e0:70ff:fe89:2c5e]:8090/'
+// 固定域名直连（dynv6 + TLS 8443，前缀轮换后服务端自愈）：外网主路线。
+// 旧硬编码 IPv6 字面量在 11-12 前缀轮换后已成死地址，改为运行时优先取 directUrl，常量仅兜底
+const DIRECT_URL_FALLBACK = 'https://j3160-x7k2m9.dns.army:8443/'
 const WAN_URL = 'https://n1-ha.tailbd9532.ts.net/app/'
 
 function normalize(url) {
@@ -24,7 +25,17 @@ export default function SettingsPopup({ visible, onClose, onLogout }) {
   const [shellVer, setShellVer] = useState('')
   const [diagText, setDiagText] = useState('')
   const [checking, setChecking] = useState(false)
+  const [directUrl, setDirectUrl] = useState(DIRECT_URL_FALLBACK)
   const current = `${location.origin}${new URL(document.baseURI).pathname}`
+
+  useEffect(() => {
+    fetch('/api/public/ingress', { cache: 'no-store' })
+      .then(r => (r.ok ? r.json() : null))
+      .then(c => {
+        if (c && c.directUrl) setDirectUrl(normalize(c.directUrl))
+      })
+      .catch(() => {})
+  }, [])
 
   // 打开弹窗时读 APK 壳版本与诊断记录：UA 的 SmartHomeBuild/N 标记优先（远程页桥接必死，
   // 且 build 8 起 isNativePlatform() 在远程页恒真、App.getInfo 必败，不能当判据）；仅无 UA 标记
@@ -141,7 +152,7 @@ export default function SettingsPopup({ visible, onClose, onLogout }) {
         <span className="settings-label">服务器地址（下载来源）</span>
         <div className="settings-row">
           <Button size="small" onClick={() => switchTo(LAN_URL, false)}>家里局域网</Button>
-          <Button size="small" onClick={() => switchTo(V6_URL, false)}>IPv6 外网</Button>
+          <Button size="small" onClick={() => switchTo(directUrl, false)}>固定域名外网</Button>
           <Button size="small" onClick={() => switchTo(WAN_URL, false)}>Tailscale 外网</Button>
         </div>
         <div className="settings-row">
