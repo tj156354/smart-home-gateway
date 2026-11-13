@@ -80,7 +80,7 @@ ingress:
   funnel-base: ${INGRESS_FUNNEL_BASE:https://n1-ha.tailbd9532.ts.net}
   funnel-host-suffix: ${INGRESS_FUNNEL_HOST_SUFFIX:.ts.net}
   redirect-enabled: ${INGRESS_REDIRECT_ENABLED:true}
-  health-iface: ${INGRESS_HEALTH_IFACE:enp2s0}
+  health-ifaces: ${INGRESS_HEALTH_IFACES:enp2s0,wlp3s0}
   tls:
     port: ${INGRESS_TLS_PORT:8443}
     keystore: ${INGRESS_TLS_KEYSTORE:}

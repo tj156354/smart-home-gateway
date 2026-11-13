@@ -119,31 +119,33 @@ public class IngressHealthService {
             java.util.List<String> lines =
                     java.nio.file.Files.readAllLines(java.nio.file.Path.of("/proc/net/if_inet6"), StandardCharsets.US_ASCII);
             String fallback = null;
-            for (String line : lines) {
-                String[] f = line.trim().split("\\s+");
-                // 列序：addr prefixlen scope flags ifname
-                if (f.length < 6) {
-                    continue;
-                }
-                String hex = f[0];
-                int scope = Integer.parseInt(f[3], 16);
-                int flags = Integer.parseInt(f[4], 16);
-                if (!f[5].equals(ingress.getHealthIface()) || scope != 0) {
-                    continue;
-                }
-                if ((flags & 0x01) != 0 || (flags & 0x20) != 0 || (flags & 0x40) != 0) {
-                    continue;
-                }
-                byte[] bytes = new byte[16];
-                for (int i = 0; i < 16; i++) {
-                    bytes[i] = (byte) Integer.parseInt(hex.substring(i * 2, i * 2 + 2), 16);
-                }
-                String formatted = java.net.InetAddress.getByAddress(bytes).getHostAddress();
-                if (hex.substring(16).contains("fffe")) {
-                    return formatted;
-                }
-                if (fallback == null) {
-                    fallback = formatted;
+            for (String iface : ingress.getHealthIfaces()) {
+                for (String line : lines) {
+                    String[] f = line.trim().split("\\s+");
+                    // 列序：addr prefixlen scope flags ifname
+                    if (f.length < 6) {
+                        continue;
+                    }
+                    String hex = f[0];
+                    int scope = Integer.parseInt(f[3], 16);
+                    int flags = Integer.parseInt(f[4], 16);
+                    if (!f[5].equals(iface) || scope != 0) {
+                        continue;
+                    }
+                    if ((flags & 0x01) != 0 || (flags & 0x20) != 0 || (flags & 0x40) != 0) {
+                        continue;
+                    }
+                    byte[] bytes = new byte[16];
+                    for (int i = 0; i < 16; i++) {
+                        bytes[i] = (byte) Integer.parseInt(hex.substring(i * 2, i * 2 + 2), 16);
+                    }
+                    String formatted = java.net.InetAddress.getByAddress(bytes).getHostAddress();
+                    if (hex.substring(16).contains("fffe")) {
+                        return formatted;
+                    }
+                    if (fallback == null) {
+                        fallback = formatted;
+                    }
                 }
             }
             return fallback;

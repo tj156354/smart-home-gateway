@@ -3,6 +3,8 @@ package com.smarthome.config;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+import java.util.List;
+
 /**
  * 外网入口自愈配置：固定域名直连（dynv6 + Let's Encrypt）与 Funnel 兜底入口的双向切换参数。
  * 全部走环境变量注入，服务端改 compose 即可调整，无需重发 APK。
@@ -22,8 +24,8 @@ public class IngressProperties {
     @Value("${ingress.redirect-enabled:true}")
     private boolean redirectEnabled;
 
-    @Value("${ingress.health-iface:enp2s0}")
-    private String healthIface;
+    @Value("${ingress.health-ifaces:enp2s0,wlp3s0}")
+    private List<String> healthIfaces;
 
     @Value("${ingress.tls.port:8443}")
     private int tlsPort;
@@ -50,8 +52,8 @@ public class IngressProperties {
         return redirectEnabled;
     }
 
-    public String getHealthIface() {
-        return healthIface;
+    public List<String> getHealthIfaces() {
+        return healthIfaces;
     }
 
     public int getTlsPort() {
