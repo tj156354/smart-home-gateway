@@ -6,6 +6,16 @@ server:
     enabled: true
     mime-types: text/html,text/css,text/javascript,application/javascript,application/json,image/svg+xml
     min-response-size: 1024
+  # 链路取证访问日志：记录客户端IP/入口Host/请求/状态/发送字节/耗时ms/上传字节/UA，
+  # 用于区分 Funnel(ts.net)/直连(dns.army)/局域网 三条链路并算各自吞吐。目录相对 WORKDIR=/app → 挂载的 /app/logs。
+  tomcat:
+    accesslog:
+      enabled: true
+      directory: logs
+      prefix: access
+      suffix: .log
+      rotatable: true
+      pattern: '%h %{Host}i %t "%r" %s %b %D %{Content-Length}i "%{User-Agent}i"'
 
 spring:
   application:

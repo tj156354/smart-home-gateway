@@ -4,6 +4,9 @@
 //    自动迁回直连（反向自愈），避免局域网/直连恢复后仍驻留慢中继。
 let fails = 0
 let cfg = null
+// Funnel 源页面挂在 /app 前缀下：根路径 /api 会落到 Funnel 根 handler(HA) 而 404，
+// 配置/探活必须带前缀，否则 Funnel 源上双向兜底与反向自愈整体失效（驻留慢中继的根因之一）。
+const apiPrefix = location.pathname.startsWith('/app') ? '/app' : ''
 
 function jumpBack(base, prefix) {
   const target = base.replace(/\/$/, '') + prefix + location.pathname + location.search
@@ -17,7 +20,7 @@ function jumpToDirect(directUrl) {
 }
 
 function probeDirect() {
-  fetch('/api/public/ingress', { cache: 'no-store' })
+  fetch(apiPrefix + '/api/public/ingress', { cache: 'no-store' })
     .then(r => (r.ok ? r.json() : null))
     .then(latest => {
       if (!latest || !latest.directHealthy || !latest.directUrl) return
@@ -29,7 +32,7 @@ function probeDirect() {
     .catch(() => {})
 }
 
-fetch('/api/public/ingress', { cache: 'no-store' })
+fetch(apiPrefix + '/api/public/ingress', { cache: 'no-store' })
   .then(r => (r.ok ? r.json() : null))
   .then(c => {
     if (!c || !c.directUrl || !c.funnelBase) return
