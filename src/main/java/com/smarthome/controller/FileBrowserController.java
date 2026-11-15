@@ -50,6 +50,12 @@ public class FileBrowserController {
         return fs.list(path);
     }
 
+    /** tier2 分类异步补判（360 XMP、全景比例），鉴权与 /list 一致。 */
+    @GetMapping("/enrich")
+    public FileBrowserService.EnrichView enrich(@RequestParam(defaultValue = "") String path) {
+        return fs.enrich(path);
+    }
+
     @PostMapping("/mkdir")
     public FileBrowserService.Entry mkdir(@RequestBody Map<String, String> body, Authentication authentication) {
         FileBrowserService.Entry entry = fs.mkdir(body.get("path"), body.get("name"));

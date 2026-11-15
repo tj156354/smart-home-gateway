@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ActionSheet, Button, Dialog, DotLoading, Input, Popup, ProgressBar, Toast } from 'antd-mobile'
-import { AddOutline, CheckOutline, CloseOutline, DownlandOutline, FileOutline, FolderOutline, LeftOutline, RedoOutline, VideoOutline } from 'antd-mobile-icons'
-import { api, apiBlob, fsContentUrl, fsPreviewUrl, fsThumbUrl, fsUploadUrl, fsZipUrl, isPlainBrowser, json, openExternalDownload, uploadFile } from '../api'
+import { AddOutline, ArrowsAltOutline, AudioOutline, CameraOutline, CheckOutline, CloseOutline, ContentOutline, DownlandOutline, FileOutline, FolderOutline, GlobalOutline, HistogramOutline, LeftOutline, LoopOutline, MoreOutline, PictureOutline, RedoOutline, TextOutline, VideoOutline } from 'antd-mobile-icons'
+import { api, apiBlob, fsContentUrl, fsEnrich, fsPreviewUrl, fsThumbUrl, fsUploadUrl, fsZipUrl, isPlainBrowser, json, openExternalDownload, uploadFile } from '../api'
 import { diag } from '../diag'
 
 function formatSize(size) {
@@ -123,6 +123,36 @@ function FileCard({ entry, thumb, live, selecting, selected, onOpen, onDownload,
   </div>
 }
 
+// 分类栏：iOS 相册「媒体类型」式胶囊入口，顺序固定，只渲染当前目录 count>0 的分类。
+// 计数与过滤用后端 category 字段（tier1）+ enrich 补判（tier2）；旧后端无该字段时计数全 0，整栏自动隐藏。
+const CATEGORY_DEFS = [
+  { key: 'video', label: '视频', icon: VideoOutline },
+  { key: 'live', label: '实况', icon: CameraOutline },
+  { key: 'gif', label: '动图', icon: LoopOutline },
+  { key: 'raw', label: 'RAW', icon: HistogramOutline },
+  { key: 'panorama', label: '全景', icon: ArrowsAltOutline },
+  { key: 'pano360', label: '360°', icon: GlobalOutline },
+  { key: 'screenshot', label: '截图', icon: ContentOutline },
+  { key: 'image', label: '图片', icon: PictureOutline },
+  { key: 'audio', label: '音频', icon: AudioOutline },
+  { key: 'doc', label: '文档', icon: TextOutline },
+  { key: 'other', label: '其他', icon: MoreOutline },
+]
+
+function CategoryBar({ counts, active, onPick }) {
+  const shown = CATEGORY_DEFS.filter(def => counts[def.key] > 0)
+  if (!shown.length) return null
+  return <div className="category-bar">
+    {shown.map(def => {
+      const Icon = def.icon
+      return <button key={def.key} className={`category-chip${active === def.key ? ' active' : ''}`}
+        onClick={() => onPick(active === def.key ? null : def.key)}>
+        <Icon className="chip-icon" /><span>{def.label}</span><span className="count">{counts[def.key]}</span>
+      </button>
+    })}
+  </div>
+}
+
 // 重名询问：覆盖/忽略 单次生效，全部覆盖/全部忽略 记忆为本批后续默认策略
 function askConflict(name) {
   return new Promise(resolve => {
@@ -155,6 +185,9 @@ export default function FilesPage() {
   const fileInputRef = useRef(null)
   const [pickerOpen, setPickerOpen] = useState(false)
   const thumbsRef = useRef({})
+  // 分类过滤：category=null 显示全部；overrides 为 enrich 异步补判结果 {path: category}
+  const [category, setCategory] = useState(null)
+  const [overrides, setOverrides] = useState({})
   // 多选模式：长按文件或点「多选」进入，选中集为文件 path；实况配对视频随图片自动带上
   const [selecting, setSelecting] = useState(false)
   const [selected, setSelected] = useState(() => new Set())
@@ -173,6 +206,25 @@ export default function FilesPage() {
   const visibleEntries = useMemo(
     () => entries.filter(entry => !hiddenLiveVideos.has(entry.path)),
     [entries, hiddenLiveVideos])
+
+  // enrich 补判合并进 category，再按分类聚合计数；实况配对的隐藏视频不计数（与网格可见卡片一致）
+  const categorized = useMemo(
+    () => entries.map(entry => overrides[entry.path] ? { ...entry, category: overrides[entry.path] } : entry),
+    [entries, overrides])
+  const counts = useMemo(() => {
+    const acc = {}
+    categorized.forEach(entry => {
+      if (!entry.dir && !entry.liveVideo && entry.category) acc[entry.category] = (acc[entry.category] || 0) + 1
+    })
+    return acc
+  }, [categorized])
+  // 喂给网格的列表：无过滤沿用 visibleEntries（配对视频隐藏逻辑保留）；
+  // live 只显示静图（配对视频 live=false 不入列）；其余按 category 精确匹配（目录 category=null 自然排除）
+  const gridEntries = useMemo(() => {
+    if (!category) return visibleEntries
+    if (category === 'live') return categorized.filter(entry => !entry.dir && entry.live)
+    return categorized.filter(entry => !entry.dir && entry.category === category)
+  }, [category, visibleEntries, categorized])
 
   const loadStatus = useCallback(async () => {
     try { setStatus(await api('/api/fs/status')) } catch (error) { Toast.show(error.message) }
@@ -196,6 +248,18 @@ export default function FilesPage() {
           })
           .catch(() => {})
       })
+      // tier2 分类异步补判（360/全景）：不阻塞网格渲染；目录已切换则丢弃结果防串数据；
+      // 失败静默（分类栏退化为 tier1 计数）
+      fsEnrich(path)
+        .then(view => {
+          if (cwdRef.current !== path || !view?.overrides?.length) return
+          setOverrides(prev => {
+            const next = { ...prev }
+            view.overrides.forEach(item => { next[item.path] = item.category })
+            return next
+          })
+        })
+        .catch(() => {})
     } catch (error) {
       Toast.show(error.message)
       setEntries([])
@@ -277,11 +341,24 @@ export default function FilesPage() {
     return () => window.removeEventListener('app-back', onAppBack)
   }, [preview, selecting, cwd])
 
-  // 切目录时退出多选，避免选中集跨目录残留
+  // 切目录时退出多选并重置分类过滤，避免选中集/补判结果跨目录残留
   useEffect(() => {
     setSelecting(false)
     setSelected(new Set())
+    setCategory(null)
+    setOverrides({})
   }, [cwd])
+
+  // enrich 补判可能让当前分类清零（如全部图片实为全景），自动回到「全部」
+  useEffect(() => {
+    if (category && !counts[category]) setCategory(null)
+  }, [category, counts])
+
+  // 切换分类时退出多选，避免选中集混入被过滤掉的条目
+  function pickCategory(key) {
+    setCategory(key)
+    exitSelect()
+  }
 
   // 多选期间隐藏底部悬浮导航：窄屏下它会盖住 sticky 多选栏的批量下载按钮
   useEffect(() => {
@@ -557,7 +634,7 @@ export default function FilesPage() {
       <Button size="mini" fill="none" disabled={!cwd} onClick={goUp}><LeftOutline /> 上级</Button>
       {cwd && <Button size="mini" color="primary" fill="none" onClick={() => setCreating(true)}><AddOutline /> 新建</Button>}
       {cwd && <Button size="mini" color="primary" fill="none" onClick={() => setPickerOpen(true)}><AddOutline /> 上传</Button>}
-      {cwd && !selecting && <Button size="mini" fill="none" disabled={!visibleEntries.some(entry => !entry.dir)}
+      {cwd && !selecting && <Button size="mini" fill="none" disabled={!gridEntries.some(entry => !entry.dir)}
         onClick={() => setSelecting(true)}><CheckOutline /> 多选</Button>}
       {/* 微信式上传：先选类型再调起对应系统选择器，照片/视频走缩略图墙，文件走 SAF 列表 */}
       <input ref={mediaInputRef} type="file" multiple accept="image/*,video/*" hidden onChange={onUpload} />
@@ -576,6 +653,8 @@ export default function FilesPage() {
       })}
     </div>
 
+    {cwd && <CategoryBar counts={counts} active={category} onPick={pickCategory} />}
+
     {creating && <div className="folder-create">
       <Input placeholder="文件夹名称" value={folderName} onChange={setFolderName} />
       <Button size="small" color="primary" onClick={createFolder}>创建</Button>
@@ -591,7 +670,7 @@ export default function FilesPage() {
 
     {!loading && <div className="file-grid" onTouchStart={onTouchStart} onTouchEnd={onGridTouchEnd}
       onTouchCancel={() => { touchRef.current = null }}>
-      {visibleEntries.map(entry => <FileCard key={entry.path} entry={entry} thumb={thumbs[entry.path]}
+      {gridEntries.map(entry => <FileCard key={entry.path} entry={entry} thumb={thumbs[entry.path]}
         live={!!livePairs[entry.path]} selecting={selecting} selected={selected.has(entry.path)}
         onOpen={openEntry} onDownload={download} onToggleSelect={toggleSelect} onLongPress={enterSelect} />)}
       {!entries.length && !progress && <div className="empty-tip">{cwd ? '此文件夹为空，点击“上传”添加照片或视频，或“新建”创建文件夹' : '暂无可浏览的存储设备，请确认硬盘已插入主机'}</div>}

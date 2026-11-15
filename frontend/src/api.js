@@ -130,6 +130,9 @@ export const fsPreviewUrl = path => withBase(`/api/fs/preview?path=${encodeURICo
 export const fsUploadUrl = (path, conflict) => withBase(`/api/fs/upload?path=${encodeURIComponent(path || '')}`
   + (conflict && conflict !== 'rename' ? `&conflict=${encodeURIComponent(conflict)}` : ''))
 
+// tier2 分类异步补判（360 XMP / 全景比例），list 返回后调用，失败时分类栏退化为 tier1 计数
+export const fsEnrich = path => api(`/api/fs/enrich?path=${encodeURIComponent(path || '')}`)
+
 // 批量下载：选中文件列表换一次性打包票据，再取 zip 直连地址（供系统浏览器下载）
 export async function fsZipUrl(paths) {
   const { ticket } = await api('/api/fs/zip-ticket', json('POST', { paths }))

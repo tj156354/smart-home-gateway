@@ -183,6 +183,14 @@ p { color: #778096; margin-bottom: 0; }
 .crumbs .crumb { border: 0; background: none; padding: 2px 4px; color: var(--primary); cursor: pointer; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .crumbs .crumb.active { color: #4a5468; font-weight: 700; cursor: default; }
 .crumbs .crumb-sep { color: #b7bfce; }
+/* 分类栏：iOS 相册「媒体类型」式胶囊入口，横向滚动、隐藏滚动条 */
+.category-bar { display: flex; gap: 8px; overflow-x: auto; padding: 2px 2px 4px; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+.category-bar::-webkit-scrollbar { display: none; }
+.category-chip { flex: 0 0 auto; display: flex; align-items: center; gap: 5px; padding: 7px 13px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: #4a5468; font-size: 13px; cursor: pointer; transition: .18s; }
+.category-chip .chip-icon { font-size: 15px; }
+.category-chip .count { font-size: 12px; opacity: .55; }
+.category-chip.active { background: var(--primary); border-color: var(--primary); color: #fff; }
+.category-chip.active .count { opacity: .8; }
 .upload-progress { display: flex; flex-direction: column; gap: 6px; padding: 12px 16px; border-radius: 14px; background: var(--surface); border: 1px solid var(--line); }
 .upload-progress span { font-size: 13px; color: #6c7689; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .empty-tip { grid-column: 1 / -1; padding: 40px 16px; text-align: center; color: #9aa2b3; font-size: 14px; }
@@ -226,6 +234,8 @@ body.files-selecting .bottom-nav { display: none; }
 :root[data-theme="dark"] .file-card,
 :root[data-theme="dark"] .files-status,
 :root[data-theme="dark"] .upload-progress { background: #192235; }
+:root[data-theme="dark"] .category-chip { background: #192235; color: #c3cadb; }
+:root[data-theme="dark"] .category-chip.active { background: var(--primary); color: #fff; }
 :root[data-theme="dark"] .file-thumb { background: #232d42; }
 :root[data-theme="dark"] .folder-card .adm-button { color: #ff8f7a; }
 @media (max-width: 760px) {

@@ -16,6 +16,7 @@ import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileStore;
 import java.nio.file.Files;
@@ -27,6 +28,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
@@ -47,11 +49,15 @@ import java.util.zip.ZipOutputStream;
 public class FileBrowserService {
     private static final long TICKET_TTL_SECONDS = 300;
     private static final int MAX_ZIP_FILES = 200;
+    private static final int ENRICH_CACHE_MAX = 50000;
+    private static final int XMP_SCAN_BYTES = 256 * 1024;
 
     private final Path root;
     private final boolean requireMount;
     private final Map<String, Ticket> tickets = new ConcurrentHashMap<>();
     private final Map<String, ZipTicket> zipTickets = new ConcurrentHashMap<>();
+    /** tier2 探测缓存：key=path|size|modified，value=分类 key 或 ""（探测过未命中）；纯内存，重启后重探。 */
+    private final Map<String, String> enrichCache = new ConcurrentHashMap<>();
     private final SecureRandom random = new SecureRandom();
 
     public FileBrowserService(@Value("${file-browser.directory:./data/family-space}") String directory,
@@ -222,14 +228,127 @@ public class FileBrowserService {
                     // 单个文件读取失败不影响整目录列举。
                 }
                 entries.add(new Entry(name, relOf(path), isDir, size, modified,
-                        isDir ? "dir" : kindOf(name)));
+                        isDir ? "dir" : kindOf(name), null, false, false));
             });
         } catch (IOException | UncheckedIOException ex) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "存储离线，读取目录失败（硬盘可能未连接）", ex);
         }
         entries.sort(Comparator.comparing((Entry e) -> !e.dir())
                 .thenComparing(e -> e.name().toLowerCase(Locale.ROOT)));
-        return entries;
+        return classify(entries);
+    }
+
+    /**
+     * 实况配对 + tier1 分类（纯内存，不增加 list I/O）。
+     * 配对口径与前端 pairLivePhotos 一致：同目录同主名（stemOf）的图片+视频为一组，
+     * 排序后首个视频为准；静图打 live、配对视频打 liveVideo（网格隐藏、不计入 video）。
+     */
+    private List<Entry> classify(List<Entry> sorted) {
+        Map<String, Entry> videoByStem = new HashMap<>();
+        for (Entry entry : sorted) {
+            if (!entry.dir() && "video".equals(entry.kind())) {
+                videoByStem.putIfAbsent(MediaClassifier.stemOf(entry.name()), entry);
+            }
+        }
+        Set<String> liveImages = new HashSet<>();
+        Set<String> liveVideos = new HashSet<>();
+        for (Entry entry : sorted) {
+            if (!entry.dir() && "image".equals(entry.kind())) {
+                Entry video = videoByStem.get(MediaClassifier.stemOf(entry.name()));
+                if (video != null) {
+                    liveImages.add(entry.path());
+                    liveVideos.add(video.path());
+                }
+            }
+        }
+        List<Entry> result = new ArrayList<>(sorted.size());
+        for (Entry entry : sorted) {
+            if (entry.dir()) {
+                result.add(entry); // 目录不参与分类，category 保持 null
+                continue;
+            }
+            boolean live = liveImages.contains(entry.path());
+            boolean liveVideo = liveVideos.contains(entry.path());
+            String category = MediaClassifier.tier1(entry.name(), entry.kind(), live, liveVideo);
+            result.add(new Entry(entry.name(), entry.path(), false, entry.size(), entry.modified(),
+                    entry.kind(), category, live, liveVideo));
+        }
+        return result;
+    }
+
+    /**
+     * tier2 异步补判分类（360 XMP、全景比例），只探测 tier1 归为 image 的文件，
+     * 不抢已归属的 raw/gif/screenshot/live。前端在 list 返回后调用，不阻塞网格渲染。
+     */
+    public EnrichView enrich(String rel) {
+        List<Entry> entries = list(rel);
+        List<Override> overrides = new ArrayList<>();
+        int scanned = 0;
+        int cached = 0;
+        for (Entry entry : entries) {
+            if (entry.dir() || !"image".equals(entry.kind())
+                    || !MediaClassifier.IMAGE.equals(entry.category())) {
+                continue;
+            }
+            String key = entry.path() + "|" + entry.size() + "|" + entry.modified();
+            String hit = enrichCache.get(key);
+            if (hit == null) {
+                if (enrichCache.size() > ENRICH_CACHE_MAX) enrichCache.clear();
+                hit = probeImage(resolve(entry.path()));
+                enrichCache.put(key, hit);
+                scanned++;
+            } else {
+                cached++;
+            }
+            if (!hit.isEmpty()) overrides.add(new Override(entry.path(), hit));
+        }
+        return new EnrichView(overrides, scanned, cached);
+    }
+
+    /** 内容探测：先判 360（JPEG 头部 XMP GPano），再判全景（header-only 宽高比）；未命中或失败返回 ""。 */
+    private String probeImage(Path path) {
+        try {
+            String ext = extensionOf(path.getFileName().toString());
+            if ((ext.equals(".jpg") || ext.equals(".jpeg")) && hasGpanoXmp(path)) {
+                return MediaClassifier.PANO360;
+            }
+            if (isPanoramaRatio(path)) return MediaClassifier.PANORAMA;
+        } catch (IOException | RuntimeException ignored) {
+            // 单文件探测失败（损坏/被占用/格式不支持）按未命中处理，不影响其余文件。
+        }
+        return "";
+    }
+
+    /** 360 照片：JPEG 前 256KB 的 XMP 同时含 ProjectionType 与 equirectangular（GPano 等距柱状投影）。 */
+    private boolean hasGpanoXmp(Path path) throws IOException {
+        byte[] head;
+        try (InputStream in = Files.newInputStream(path)) {
+            head = in.readNBytes(XMP_SCAN_BYTES);
+        }
+        // ISO-8859-1 字节透明编码，只为搜索 ASCII 标记，不做真正文本解码
+        String text = new String(head, StandardCharsets.ISO_8859_1);
+        return text.contains("ProjectionType") && text.contains("equirectangular");
+    }
+
+    /** 全景照片：只读文件头宽高（不解码像素）；HEIC/WEBP 等无 ImageIO reader 的格式不判定。 */
+    private boolean isPanoramaRatio(Path path) {
+        try (ImageInputStream iis = ImageIO.createImageInputStream(path.toFile())) {
+            if (iis == null) return false;
+            Iterator<ImageReader> readers = ImageIO.getImageReaders(iis);
+            if (!readers.hasNext()) return false;
+            ImageReader reader = readers.next();
+            try {
+                reader.setInput(iis, true, true);
+                int w = reader.getWidth(0);
+                int h = reader.getHeight(0);
+                if (w <= 0 || h <= 0) return false;
+                return (double) w / h >= 2.0 || (double) h / w >= 2.0;
+            } finally {
+                reader.dispose();
+            }
+        } catch (IOException | RuntimeException ex) {
+            return false;
+        }
     }
 
     public Entry mkdir(String rel, String name) {
@@ -247,7 +366,7 @@ public class FileBrowserService {
         } catch (IOException ex) {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "创建文件夹失败", ex);
         }
-        return new Entry(clean, relOf(target), true, 0, System.currentTimeMillis(), "dir");
+        return new Entry(clean, relOf(target), true, 0, System.currentTimeMillis(), "dir", null, false, false);
     }
 
     public void delete(String rel) {
@@ -310,8 +429,10 @@ public class FileBrowserService {
         } catch (IOException ex) {
             size = 0;
         }
-        return new Entry(target.getFileName().toString(), relOf(target), false, size,
-                System.currentTimeMillis(), kindOf(target.getFileName().toString()));
+        String storedName = target.getFileName().toString();
+        String kind = kindOf(storedName);
+        return new Entry(storedName, relOf(target), false, size, System.currentTimeMillis(), kind,
+                MediaClassifier.tier1(storedName, kind, false, false), false, false);
     }
 
     private void moveReplacing(Path temp, Path target) {
@@ -582,7 +703,12 @@ public class FileBrowserService {
         return Long.toHexString(h) + "_" + clean.length();
     }
 
-    public record Entry(String name, String path, boolean dir, long size, long modified, String kind) {}
+    public record Entry(String name, String path, boolean dir, long size, long modified, String kind,
+                        String category, boolean live, boolean liveVideo) {}
+
+    public record EnrichView(List<Override> overrides, int scanned, int cached) {}
+
+    public record Override(String path, String category) {}
 
     public record StatusView(boolean available, String directory, long totalSpace, long freeSpace,
                              int driveCount, String message) {}

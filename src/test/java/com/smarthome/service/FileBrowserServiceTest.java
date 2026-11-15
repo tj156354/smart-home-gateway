@@ -4,6 +4,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.web.server.ResponseStatusException;
 
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -11,6 +13,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -39,6 +43,84 @@ class FileBrowserServiceTest {
             }
         }
         return names;
+    }
+
+    @Test
+    void listAssignsCategoriesAndLivePairing() throws IOException {
+        FileBrowserService service = service();
+        Files.writeString(tempDir.resolve("IMG_0001.JPG"), "photo");
+        Files.writeString(tempDir.resolve("IMG_0001.MOV"), "live-video");
+        Files.writeString(tempDir.resolve("a.gif"), "gif");
+        Files.writeString(tempDir.resolve("b.dng"), "raw");
+        Files.writeString(tempDir.resolve("c.insv"), "360");
+        Files.writeString(tempDir.resolve("Screenshot_2026.png"), "shot");
+        Files.writeString(tempDir.resolve("normal.jpg"), "img");
+        Files.writeString(tempDir.resolve("d.mp4"), "vid");
+        Files.writeString(tempDir.resolve("e.mp3"), "aud");
+        Files.writeString(tempDir.resolve("f.pdf"), "doc");
+        Files.writeString(tempDir.resolve("g.xyz"), "other");
+
+        Map<String, FileBrowserService.Entry> byName = service.list("").stream()
+                .collect(Collectors.toMap(FileBrowserService.Entry::name, e -> e));
+
+        assertThat(byName.get("IMG_0001.JPG").category()).isEqualTo("live");
+        assertThat(byName.get("IMG_0001.JPG").live()).isTrue();
+        assertThat(byName.get("IMG_0001.MOV").category()).isEqualTo("live");
+        assertThat(byName.get("IMG_0001.MOV").liveVideo()).isTrue();
+        assertThat(byName.get("a.gif").category()).isEqualTo("gif");
+        assertThat(byName.get("b.dng").category()).isEqualTo("raw");
+        assertThat(byName.get("c.insv").category()).isEqualTo("pano360");
+        assertThat(byName.get("Screenshot_2026.png").category()).isEqualTo("screenshot");
+        assertThat(byName.get("normal.jpg").category()).isEqualTo("image");
+        assertThat(byName.get("d.mp4").category()).isEqualTo("video");
+        assertThat(byName.get("e.mp3").category()).isEqualTo("audio");
+        assertThat(byName.get("f.pdf").category()).isEqualTo("doc");
+        assertThat(byName.get("g.xyz").category()).isEqualTo("other");
+    }
+
+    @Test
+    void enrichDetectsPanoramaHeaderOnlyAndCaches() throws IOException {
+        FileBrowserService service = service();
+        writeJpeg(tempDir.resolve("pano.jpg"), 4000, 1000);
+        writeJpeg(tempDir.resolve("vt.jpg"), 1000, 4000);
+        writeJpeg(tempDir.resolve("normal.jpg"), 1000, 1000);
+
+        FileBrowserService.EnrichView view = service.enrich("");
+
+        Map<String, String> byPath = view.overrides().stream()
+                .collect(Collectors.toMap(FileBrowserService.Override::path,
+                        FileBrowserService.Override::category));
+        assertThat(byPath).containsEntry("pano.jpg", "panorama")
+                .containsEntry("vt.jpg", "panorama")
+                .doesNotContainKey("normal.jpg");
+        assertThat(view.scanned()).isEqualTo(3);
+
+        // 二次调用全部命中缓存，不再探测
+        FileBrowserService.EnrichView second = service.enrich("");
+        assertThat(second.cached()).isEqualTo(3);
+        assertThat(second.scanned()).isZero();
+        assertThat(second.overrides()).hasSize(2);
+    }
+
+    @Test
+    void enrichDetects360ByXmpMarkers() throws IOException {
+        FileBrowserService service = service();
+        // XMP 分支只搜字节标记，不要求文件是合法 JPEG
+        Files.writeString(tempDir.resolve("gpano.jpg"),
+                "junk<?xpacket begin=''><rdf:Description GPano:ProjectionType=\"equirectangular\"/>junk");
+        writeJpeg(tempDir.resolve("plain.jpg"), 100, 100);
+
+        FileBrowserService.EnrichView view = service.enrich("");
+
+        assertThat(view.overrides()).anyMatch(o ->
+                o.path().equals("gpano.jpg") && o.category().equals("pano360"));
+        assertThat(view.overrides()).noneMatch(o -> o.path().equals("plain.jpg"));
+    }
+
+    private void writeJpeg(Path target, int width, int height) throws IOException {
+        BufferedImage image = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+        ImageIO.write(image, "jpg", target.toFile());
+        image.flush();
     }
 
     @Test
