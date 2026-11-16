@@ -704,8 +704,9 @@ export default function FilesPage() {
           onMouseUp={preview.liveEntry ? stopLivePlayback : undefined}
           onMouseLeave={preview.liveEntry ? stopLivePlayback : undefined}>
           <img src={preview.url} alt={preview.entry.name} style={livePlaying ? { visibility: 'hidden' } : undefined} />
+          {/* 按住属用户手势，不受自动播放静音限制，勿改回 muted */}
           {preview.liveEntry && <video ref={liveVideoRef} src={preview.liveUrl || undefined}
-            className="live-video" muted loop playsInline preload="none"
+            className="live-video" loop playsInline preload="none"
             style={{ display: livePlaying ? 'block' : 'none' }} />}
           {preview.liveEntry && !livePlaying && <span className="live-hint">LIVE · 按住播放</span>}
         </div>}
