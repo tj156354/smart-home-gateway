@@ -558,14 +558,27 @@ public class FileBrowserService {
         return base + "_" + System.nanoTime() + ext;
     }
 
-    /** 网格缩略图（max 320px PNG），仅图片可用。 */
+    /** 网格缩略图（max 320px PNG），仅图片可用。GIF 回原始字节让浏览器原生播放动画（超限退回静态首帧）。 */
     public Path thumbnail(String rel) throws IOException {
+        Path gif = gifOriginal(rel, 8L * 1024 * 1024);
+        if (gif != null) return gif;
         return scaledImage(rel, 320, thumbDir(), "png");
     }
 
-    /** 照片低清预览（max 1280px JPEG），减少手机流量与解码压力。 */
+    /** 照片低清预览（max 1280px JPEG），减少手机流量与解码压力。GIF 回原始字节播放动画（超限退回静态首帧）。 */
     public Path preview(String rel) throws IOException {
+        Path gif = gifOriginal(rel, 30L * 1024 * 1024);
+        if (gif != null) return gif;
         return scaledImage(rel, 1280, previewDir(), "jpg");
+    }
+
+    /** GIF 动画须保留全部帧，故直接回原文件而非 scaledImage 的首帧；超过 maxBytes 则返回 null 走静态兜底，避免 readAllBytes 撑爆内存。 */
+    private Path gifOriginal(String rel, long maxBytes) throws IOException {
+        Path source = resolve(rel);
+        if (!Files.isRegularFile(source)) return null;
+        if (!extension(source.getFileName().toString()).equals(".gif")) return null;
+        if (Files.size(source) > maxBytes) return null;
+        return source;
     }
 
     private Path scaledImage(String rel, int max, Path cacheDir, String format) throws IOException {

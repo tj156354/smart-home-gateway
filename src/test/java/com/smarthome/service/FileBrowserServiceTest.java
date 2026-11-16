@@ -124,6 +124,28 @@ class FileBrowserServiceTest {
     }
 
     @Test
+    void gifServesOriginalBytesForAnimationWhilePngStaysScaled() throws IOException {
+        FileBrowserService service = service();
+        // GIF 须保留全部帧：thumbnail/preview 直接回原文件，浏览器 <img> 原生播放动画
+        Files.writeString(tempDir.resolve("anim.gif"), "GIF89a-fake-frames");
+        Path gifThumb = service.thumbnail("anim.gif");
+        Path gifPreview = service.preview("anim.gif");
+        assertThat(gifThumb).isEqualTo(tempDir.resolve("anim.gif"));
+        assertThat(gifPreview).isEqualTo(tempDir.resolve("anim.gif"));
+        assertThat(service.contentTypeFor(gifThumb)).isEqualTo("image/gif");
+        assertThat(service.contentTypeFor(gifPreview)).isEqualTo("image/gif");
+
+        // 普通 PNG 仍走缩放静态缓存，Content-Type 随缓存文件扩展名而非写死
+        BufferedImage img = new BufferedImage(40, 40, BufferedImage.TYPE_INT_RGB);
+        ImageIO.write(img, "png", tempDir.resolve("pic.png").toFile());
+        img.flush();
+        Path pngThumb = service.thumbnail("pic.png");
+        assertThat(pngThumb).isNotEqualTo(tempDir.resolve("pic.png"));
+        assertThat(pngThumb.getFileName().toString()).endsWith(".png");
+        assertThat(service.contentTypeFor(pngThumb)).isEqualTo("image/png");
+    }
+
+    @Test
     void zipTicketPacksSelectedFilesInOrder() throws IOException {
         FileBrowserService service = service();
         Files.writeString(tempDir.resolve("IMG_1.JPG"), "photo");

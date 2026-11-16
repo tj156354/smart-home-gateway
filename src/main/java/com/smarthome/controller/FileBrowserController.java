@@ -120,7 +120,7 @@ public class FileBrowserController {
     public ResponseEntity<byte[]> thumbnail(@RequestParam String path) throws IOException {
         Path cached = fs.thumbnail(path);
         return ResponseEntity.ok()
-                .contentType(MediaType.IMAGE_PNG)
+                .contentType(MediaType.parseMediaType(fs.contentTypeFor(cached)))
                 .header(HttpHeaders.CACHE_CONTROL, "private, max-age=3600")
                 .body(Files.readAllBytes(cached));
     }
@@ -129,7 +129,7 @@ public class FileBrowserController {
     public ResponseEntity<byte[]> preview(@RequestParam String path) throws IOException {
         Path cached = fs.preview(path);
         return ResponseEntity.ok()
-                .contentType(MediaType.IMAGE_JPEG)
+                .contentType(MediaType.parseMediaType(fs.contentTypeFor(cached)))
                 .header(HttpHeaders.CACHE_CONTROL, "private, max-age=3600")
                 .body(Files.readAllBytes(cached));
     }

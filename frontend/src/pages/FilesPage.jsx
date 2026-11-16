@@ -183,6 +183,7 @@ export default function FilesPage() {
   const [folderName, setFolderName] = useState('')
   const mediaInputRef = useRef(null)
   const fileInputRef = useRef(null)
+  const gifInputRef = useRef(null)
   const [pickerOpen, setPickerOpen] = useState(false)
   const thumbsRef = useRef({})
   // 分类过滤：category=null 显示全部；overrides 为 enrich 异步补判结果 {path: category}
@@ -638,6 +639,7 @@ export default function FilesPage() {
         onClick={() => setSelecting(true)}><CheckOutline /> 多选</Button>}
       {/* 微信式上传：先选类型再调起对应系统选择器，照片/视频走缩略图墙，文件走 SAF 列表 */}
       <input ref={mediaInputRef} type="file" multiple accept="image/*,video/*" hidden onChange={onUpload} />
+      <input ref={gifInputRef} type="file" multiple accept="image/gif" hidden onChange={onUpload} />
       <input ref={fileInputRef} type="file" multiple hidden onChange={onUpload} />
     </div>
 
@@ -722,11 +724,12 @@ export default function FilesPage() {
     </Popup>
 
     <ActionSheet visible={pickerOpen} cancelText="取消"
-      actions={[{ text: '照片/视频', key: 'media' }, { text: '文件', key: 'file' }]}
+      actions={[{ text: '照片/视频', key: 'media' }, { text: '动图', key: 'gif' }, { text: '文件', key: 'file' }]}
       onClose={() => setPickerOpen(false)}
       onAction={action => {
         setPickerOpen(false)
         if (action.key === 'media') mediaInputRef.current?.click()
+        else if (action.key === 'gif') gifInputRef.current?.click()
         else fileInputRef.current?.click()
       }} />
   </div>
