@@ -16,6 +16,7 @@ import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileStore;
@@ -23,6 +24,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -431,8 +433,45 @@ public class FileBrowserService {
         }
         String storedName = target.getFileName().toString();
         String kind = kindOf(storedName);
+        if ("image".equals(kind)) splitMotionPhoto(dir, storedName, target, size, conflict);
         return new Entry(storedName, relOf(target), false, size, System.currentTimeMillis(), kind,
                 MediaClassifier.tier1(storedName, kind, false, false), false, false);
+    }
+
+    /** 动态照片拆分：上传的 JPEG 若内嵌 MP4（小米/安卓 Motion Photo），落盘后把视频抽成同主名 .mp4，
+     *  list 的同主名配对随即生效→实况预览/分类自动点亮。流式拷贝不整读入内存；失败静默保留为普通图片。 */
+    private void splitMotionPhoto(Path dir, String storedName, Path target, long size, String conflict) {
+        String ext = extensionOf(storedName);
+        if (!ext.equals(".jpg") && !ext.equals(".jpeg")) return;
+        try {
+            byte[] head;
+            try (InputStream in = Files.newInputStream(target)) {
+                head = in.readNBytes(XMP_SCAN_BYTES);
+            }
+            String text = new String(head, StandardCharsets.ISO_8859_1);
+            if (!MotionPhoto.looksLikeMotionPhoto(text)) return;
+            long[] range = MotionPhoto.videoRange(text, size);
+            if (range == null) return;
+            long start = range[0], length = range[1];
+            String stem = storedName.substring(0, storedName.length() - ext.length());
+            Path videoExact = dir.resolve(stem + ".mp4").normalize();
+            if (!videoExact.startsWith(root)) return;
+            Path videoTarget = (Files.exists(videoExact) && "overwrite".equalsIgnoreCase(conflict))
+                    ? videoExact : uniqueTarget(dir, stem + ".mp4");
+            try (FileChannel in = FileChannel.open(target, StandardOpenOption.READ);
+                 FileChannel out = FileChannel.open(videoTarget, StandardOpenOption.CREATE,
+                         StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
+                long pos = start, left = length;
+                while (left > 0) {
+                    long n = in.transferTo(pos, left, out);
+                    if (n <= 0) break;
+                    pos += n;
+                    left -= n;
+                }
+            }
+        } catch (IOException | RuntimeException ignored) {
+            // 拆分失败（损坏/占用/格式异常）按普通图片保留，不影响上传本身
+        }
     }
 
     private void moveReplacing(Path temp, Path target) {

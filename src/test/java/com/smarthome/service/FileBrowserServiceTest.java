@@ -146,6 +146,45 @@ class FileBrowserServiceTest {
     }
 
     @Test
+    void uploadSplitsEmbeddedMotionPhotoVideoIntoPairedMp4() throws IOException {
+        FileBrowserService service = service();
+        String video = "ftyp-isom-MP4VIDEO-CONTENT";
+        byte[] videoBytes = video.getBytes(StandardCharsets.UTF_8);
+        String xmp = "<x:xmpmeta GCamera:MotionPhoto=\"1\"><Container:Directory>"
+                + "<Container:Item Item:Mime=\"image/jpeg\" Item:Semantic=\"Primary\"/>"
+                + "<Container:Item Item:Mime=\"video/mp4\" Item:Semantic=\"MotionPhoto\" Item:Length=\""
+                + videoBytes.length + "\" Item:Padding=\"0\"/>"
+                + "</Container:Directory></x:xmpmeta>";
+        byte[] xmpBytes = xmp.getBytes(StandardCharsets.ISO_8859_1);
+        byte[] primary = new byte[xmpBytes.length + 64];
+        System.arraycopy(xmpBytes, 0, primary, 0, xmpBytes.length);
+        Path temp = tempDir.resolve(".upload-tmp");
+        try (var out = Files.newOutputStream(temp)) {
+            out.write(primary);
+            out.write(videoBytes);
+        }
+
+        FileBrowserService.Entry entry = service.upload("", temp, "IMG_9.JPG", "rename");
+
+        assertThat(entry).isNotNull();
+        assertThat(tempDir.resolve("IMG_9.JPG")).exists();
+        assertThat(tempDir.resolve("IMG_9.mp4")).exists();
+        assertThat(Files.readString(tempDir.resolve("IMG_9.mp4"))).isEqualTo(video);
+    }
+
+    @Test
+    void uploadPlainJpegDoesNotCreatePairedMp4() throws IOException {
+        FileBrowserService service = service();
+        Path temp = tempDir.resolve(".upload-tmp2");
+        Files.writeString(temp, "plain jpeg bytes no motion markers");
+
+        service.upload("", temp, "plain.jpg", "rename");
+
+        assertThat(tempDir.resolve("plain.jpg")).exists();
+        assertThat(tempDir.resolve("plain.mp4")).doesNotExist();
+    }
+
+    @Test
     void zipTicketPacksSelectedFilesInOrder() throws IOException {
         FileBrowserService service = service();
         Files.writeString(tempDir.resolve("IMG_1.JPG"), "photo");

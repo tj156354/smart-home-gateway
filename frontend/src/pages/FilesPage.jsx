@@ -127,7 +127,7 @@ function FileCard({ entry, thumb, live, selecting, selected, onOpen, onDownload,
 // 计数与过滤用后端 category 字段（tier1）+ enrich 补判（tier2）；旧后端无该字段时计数全 0，整栏自动隐藏。
 const CATEGORY_DEFS = [
   { key: 'video', label: '视频', icon: VideoOutline },
-  { key: 'live', label: '实况', icon: CameraOutline },
+  { key: 'live', label: '动态照片', icon: CameraOutline },
   { key: 'gif', label: '动图', icon: LoopOutline },
   { key: 'raw', label: 'RAW', icon: HistogramOutline },
   { key: 'panorama', label: '全景', icon: ArrowsAltOutline },
@@ -183,7 +183,6 @@ export default function FilesPage() {
   const [folderName, setFolderName] = useState('')
   const mediaInputRef = useRef(null)
   const fileInputRef = useRef(null)
-  const gifInputRef = useRef(null)
   const [pickerOpen, setPickerOpen] = useState(false)
   const thumbsRef = useRef({})
   // 分类过滤：category=null 显示全部；overrides 为 enrich 异步补判结果 {path: category}
@@ -639,7 +638,6 @@ export default function FilesPage() {
         onClick={() => setSelecting(true)}><CheckOutline /> 多选</Button>}
       {/* 微信式上传：先选类型再调起对应系统选择器，照片/视频走缩略图墙，文件走 SAF 列表 */}
       <input ref={mediaInputRef} type="file" multiple accept="image/*,video/*" hidden onChange={onUpload} />
-      <input ref={gifInputRef} type="file" multiple accept="image/gif" hidden onChange={onUpload} />
       <input ref={fileInputRef} type="file" multiple hidden onChange={onUpload} />
     </div>
 
@@ -724,12 +722,11 @@ export default function FilesPage() {
     </Popup>
 
     <ActionSheet visible={pickerOpen} cancelText="取消"
-      actions={[{ text: '照片/视频', key: 'media' }, { text: '动图', key: 'gif' }, { text: '文件', key: 'file' }]}
+      actions={[{ text: '照片/视频', key: 'media' }, { text: '文件', key: 'file' }]}
       onClose={() => setPickerOpen(false)}
       onAction={action => {
         setPickerOpen(false)
         if (action.key === 'media') mediaInputRef.current?.click()
-        else if (action.key === 'gif') gifInputRef.current?.click()
         else fileInputRef.current?.click()
       }} />
   </div>
