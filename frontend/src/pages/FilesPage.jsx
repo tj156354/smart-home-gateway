@@ -92,9 +92,14 @@ function AlbumTile({ entry, thumb, live, selecting, selected, onOpen, onToggleSe
   // 长按进入多选（手机相册同款交互）：550ms 触发，位移过大/提前松开则取消
   const pressRef = useRef(null)
   const firedRef = useRef(false)
+  const multiRef = useRef(null)
   function cancelPress() {
     if (pressRef.current) clearTimeout(pressRef.current)
     pressRef.current = null
+    if (multiRef.current) {
+      window.removeEventListener('touchstart', multiRef.current)
+      multiRef.current = null
+    }
   }
   function startPress(event) {
     if (selecting) return
@@ -117,6 +122,11 @@ function AlbumTile({ entry, thumb, live, selecting, selected, onOpen, onToggleSe
       }
     }
     window.addEventListener(event.touches ? 'touchmove' : 'mousemove', onMove)
+    // 第二指落下=捏合调档手势，立即取消长按，避免静止双指误入多选
+    if (event.touches) {
+      multiRef.current = ev => { if (ev.touches.length > 1) cancelPress() }
+      window.addEventListener('touchstart', multiRef.current)
+    }
   }
   function handleClick() {
     if (firedRef.current) { firedRef.current = false; return } // 长按已触发选中，忽略后续 click
