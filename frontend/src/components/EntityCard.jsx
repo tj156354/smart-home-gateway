@@ -1,12 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { Button, Card, Dialog, Slider, Switch, Toast } from 'antd-mobile'
 import { api, apiBlob, json } from '../api'
-
-const labels = {
-  light: '灯光', switch: '开关', input_boolean: '模式', cover: '窗帘',
-  vacuum: '扫地机', camera: '摄像头', sensor: '传感器', climate: '空调',
-  media_player: '媒体', lock: '门锁'
-}
+import { DOMAIN_LABELS as labels } from '../entityMeta'
 
 export default function EntityCard({ entity, compact = false, onChanged }) {
   const [busy, setBusy] = useState(false)
@@ -70,6 +65,7 @@ export default function EntityCard({ entity, compact = false, onChanged }) {
     </div>
     if (entity.domain === 'vacuum') return <div className="button-row">
       <Button size="mini" color="primary" onClick={() => call('start')}>开始</Button>
+      <Button size="mini" onClick={() => call('stop')}>停止</Button>
       <Button size="mini" onClick={() => call('return_to_base')}>回充</Button>
     </div>
     if (entity.domain === 'lock') return <Button size="mini" color="warning"

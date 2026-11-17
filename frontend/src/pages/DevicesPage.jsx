@@ -3,6 +3,7 @@ import { Button, Checkbox, Empty, SearchBar, Switch, Toast } from 'antd-mobile'
 import { AppContext } from '../App'
 import { api, connectEvents, json } from '../api'
 import EntityCard from '../components/EntityCard'
+import { splitPrimary, groupByDomain } from '../entityMeta'
 
 const UNGROUPED = '__ungrouped__'
 
@@ -16,6 +17,7 @@ export default function DevicesPage() {
   const [offlineOnly, setOfflineOnly] = useState(false)
   const [managing, setManaging] = useState(false)
   const [picked, setPicked] = useState(() => new Set())
+  const [showSecondary, setShowSecondary] = useState(false)
 
   async function load() {
     try {
@@ -51,10 +53,11 @@ export default function DevicesPage() {
         id: device.deviceId,
         name: device.name,
         meta: [device.manufacturer, device.model].filter(Boolean).join(' · '),
-        list: byDevice.get(device.deviceId)
+        list: byDevice.get(device.deviceId),
+        ...splitPrimary(byDevice.get(device.deviceId))
       }))
     const ungrouped = byDevice.get(UNGROUPED)
-    if (ungrouped?.length) list.push({ id: UNGROUPED, name: '未分组实体', meta: '未挂到具体设备的实体', list: ungrouped })
+    if (ungrouped?.length) list.push({ id: UNGROUPED, name: '未分组实体', meta: '未挂到具体设备的实体', list: ungrouped, ...splitPrimary(ungrouped) })
     const kw = query.trim().toLowerCase()
     return list.filter(card => {
       if (offlineOnly && !card.list.some(item => !item.available)) return false
@@ -65,6 +68,17 @@ export default function DevicesPage() {
   }, [devices, byDevice, query, offlineOnly])
 
   const current = activeDevice ? cards.find(card => card.id === activeDevice) : null
+
+  // 进入设备详情默认收起次要功能；没有主要功能或搜索词命中次要功能时自动展开
+  useEffect(() => {
+    if (!activeDevice) return
+    const card = cards.find(item => item.id === activeDevice)
+    if (!card) return
+    const kw = query.trim().toLowerCase()
+    const hitSecondary = kw && card.secondary.some(item =>
+      `${item.displayName || ''} ${item.name} ${item.entityId}`.toLowerCase().includes(kw))
+    setShowSecondary(card.primary.length === 0 || Boolean(hitSecondary))
+  }, [activeDevice])
 
   function togglePick(entityId, checked) {
     setPicked(old => {
@@ -96,7 +110,7 @@ export default function DevicesPage() {
       className="device-card" onClick={() => setActiveDevice(card.id)}>
       <strong>{card.name}</strong>
       <span className="device-card-meta">{card.meta || '未知品牌'}</span>
-      <span className="device-card-count">{card.list.length} 项功能{card.list.some(item => !item.available) ? ' · 含离线' : ''}</span>
+      <span className="device-card-count">{card.primary.length ? `主要 ${card.primary.length} · 共 ${card.list.length} 项` : `共 ${card.list.length} 项`}{card.list.some(item => !item.available) ? ' · 含离线' : ''}</span>
     </button>)}</div> : <Empty description="没有匹配的设备" />}
   </div>
 
@@ -107,14 +121,29 @@ export default function DevicesPage() {
       {elevated && <Button size="small" color="primary" fill={managing ? 'solid' : 'none'}
         onClick={() => { setManaging(!managing); setPicked(new Set()) }}>{managing ? '退出管理' : '管理子实体'}</Button>}
     </div>
-    <div className="result-meta">{current.list.length} 个子实体{managing ? `，已选 ${picked.size} 个` : ''}</div>
+    <div className="result-meta">{managing
+      ? `${current.list.length} 个子实体，已选 ${picked.size} 个`
+      : `${current.primary.length ? `${current.primary.length} 项主要功能 · ` : ''}共 ${current.list.length} 个子实体`}</div>
     {managing
       ? <div className="admin-list">{current.list.map(entity => <label key={entity.entityId} className="manage-row">
           <Checkbox checked={picked.has(entity.entityId)} onChange={checked => togglePick(entity.entityId, checked)} />
           <div className="grow"><strong>{entity.displayName || entity.name}</strong><small>{entity.entityId}</small></div>
           <span className="entity-state">{entity.available ? entity.state : '离线'}</span>
         </label>)}</div>
-      : <div className="card-grid">{current.list.map(entity => <EntityCard key={entity.entityId} entity={entity} onChanged={load} />)}</div>}
+      : <>
+        {current.primary.length > 0 && <div className="card-grid">{current.primary.map(entity => <EntityCard key={entity.entityId} entity={entity} onChanged={load} />)}</div>}
+        {current.secondary.length > 0 && <>
+          <button className={`secondary-toggle ${showSecondary ? 'open' : ''}`} onClick={() => setShowSecondary(!showSecondary)}>
+            <span className="secondary-chevron">▸</span>
+            <span className="secondary-toggle-label">次要功能（{current.secondary.length}）</span>
+            <span className="secondary-toggle-hint">{showSecondary ? '点击收起' : '传感器读数、配置项等，点击展开'}</span>
+          </button>
+          {showSecondary && <div className="secondary-body">{groupByDomain(current.secondary).map(group => <section key={group.domain} className="secondary-group">
+            <h4 className="secondary-group-title">{group.label}<small>{group.items.length}</small></h4>
+            <div className="card-grid">{group.items.map(entity => <EntityCard key={entity.entityId} entity={entity} onChanged={load} />)}</div>
+          </section>)}</div>}
+        </>}
+      </>}
     {managing && picked.size > 0 && <div className="manage-bar">
       <Button color="danger" size="small" onClick={hidePicked}>隐藏所选（{picked.size}）</Button>
       <Button size="small" fill="none" onClick={() => setPicked(new Set())}>清空</Button>
