@@ -117,6 +117,25 @@ class FileBrowserServiceTest {
         assertThat(view.overrides()).noneMatch(o -> o.path().equals("plain.jpg"));
     }
 
+    @Test
+    void enrichReportsExifCaptureTimesAndCachesThem() throws IOException {
+        FileBrowserService service = service();
+        Files.write(tempDir.resolve("exif.jpg"),
+                ExifCaptureTest.jpegWithExif(true, null, "2026:08:15 14:30:05", null));
+        writeJpeg(tempDir.resolve("noexif.jpg"), 100, 100);
+        Files.writeString(tempDir.resolve("clip.mp4"), "video");
+
+        FileBrowserService.EnrichView view = service.enrich("");
+
+        assertThat(view.captures()).hasSize(1);
+        assertThat(view.captures().get(0).path()).isEqualTo("exif.jpg");
+        assertThat(view.captures().get(0).time())
+                .isEqualTo(ExifCaptureTest.expectedMillis("2026:08:15 14:30:05"));
+
+        // 二次调用拍摄时间同样命中缓存，结果不变
+        assertThat(service.enrich("").captures()).isEqualTo(view.captures());
+    }
+
     private void writeJpeg(Path target, int width, int height) throws IOException {
         BufferedImage image = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
         ImageIO.write(image, "jpg", target.toFile());

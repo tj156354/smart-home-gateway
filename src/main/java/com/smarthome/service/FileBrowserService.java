@@ -60,6 +60,8 @@ public class FileBrowserService {
     private final Map<String, ZipTicket> zipTickets = new ConcurrentHashMap<>();
     /** tier2 探测缓存：key=path|size|modified，value=分类 key 或 ""（探测过未命中）；纯内存，重启后重探。 */
     private final Map<String, String> enrichCache = new ConcurrentHashMap<>();
+    /** 拍摄时间探测缓存：key=path|size|modified，value=epoch millis（0=探测过但无 EXIF 日期）。 */
+    private final Map<String, Long> captureCache = new ConcurrentHashMap<>();
     private final SecureRandom random = new SecureRandom();
 
     public FileBrowserService(@Value("${file-browser.directory:./data/family-space}") String directory,
@@ -279,20 +281,31 @@ public class FileBrowserService {
     }
 
     /**
-     * tier2 异步补判分类（360 XMP、全景比例），只探测 tier1 归为 image 的文件，
-     * 不抢已归属的 raw/gif/screenshot/live。前端在 list 返回后调用，不阻塞网格渲染。
+     * tier2 异步补判：分类（360 XMP、全景比例，只探 tier1 归为 image 的文件）+
+     * 全部图片的 EXIF 拍摄时间（供相册按拍照日期分组，无 EXIF 前端回退 mtime）。
+     * 前端在 list 返回后调用，不阻塞网格渲染；两项各自缓存，key=path|size|modified。
      */
     public EnrichView enrich(String rel) {
         List<Entry> entries = list(rel);
         List<Override> overrides = new ArrayList<>();
+        List<Capture> captures = new ArrayList<>();
         int scanned = 0;
         int cached = 0;
         for (Entry entry : entries) {
-            if (entry.dir() || !"image".equals(entry.kind())
-                    || !MediaClassifier.IMAGE.equals(entry.category())) {
+            if (entry.dir() || !"image".equals(entry.kind())) {
                 continue;
             }
             String key = entry.path() + "|" + entry.size() + "|" + entry.modified();
+            Long capture = captureCache.get(key);
+            if (capture == null) {
+                if (captureCache.size() > ENRICH_CACHE_MAX) captureCache.clear();
+                capture = probeCapture(resolve(entry.path()));
+                captureCache.put(key, capture);
+            }
+            if (capture > 0) captures.add(new Capture(entry.path(), capture));
+            if (!MediaClassifier.IMAGE.equals(entry.category())) {
+                continue;
+            }
             String hit = enrichCache.get(key);
             if (hit == null) {
                 if (enrichCache.size() > ENRICH_CACHE_MAX) enrichCache.clear();
@@ -304,7 +317,16 @@ public class FileBrowserService {
             }
             if (!hit.isEmpty()) overrides.add(new Override(entry.path(), hit));
         }
-        return new EnrichView(overrides, scanned, cached);
+        return new EnrichView(overrides, captures, scanned, cached);
+    }
+
+    /** 拍摄时间探测：只读头部字节交 ExifCapture 纯解析；失败/无 EXIF 返回 0（前端回退上传时间）。 */
+    private long probeCapture(Path path) {
+        try (InputStream in = Files.newInputStream(path)) {
+            return ExifCapture.captureMillis(in.readNBytes(ExifCapture.SCAN_BYTES));
+        } catch (IOException | RuntimeException ignored) {
+            return 0;
+        }
     }
 
     /** 内容探测：先判 360（JPEG 头部 XMP GPano），再判全景（header-only 宽高比）；未命中或失败返回 ""。 */
@@ -758,9 +780,11 @@ public class FileBrowserService {
     public record Entry(String name, String path, boolean dir, long size, long modified, String kind,
                         String category, boolean live, boolean liveVideo) {}
 
-    public record EnrichView(List<Override> overrides, int scanned, int cached) {}
+    public record EnrichView(List<Override> overrides, List<Capture> captures, int scanned, int cached) {}
 
     public record Override(String path, String category) {}
+
+    public record Capture(String path, long time) {}
 
     public record StatusView(boolean available, String directory, long totalSpace, long freeSpace,
                              int driveCount, String message) {}

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ActionSheet, Button, Dialog, DotLoading, Input, Popup, ProgressBar, Toast } from 'antd-mobile'
+import { ActionSheet, Button, Dialog, Input, Popup, ProgressBar, Toast } from 'antd-mobile'
 import { AddOutline, ArrowsAltOutline, AudioOutline, CameraOutline, CheckOutline, CloseOutline, ContentOutline, DownlandOutline, FileOutline, FolderOutline, GlobalOutline, HistogramOutline, LeftOutline, LoopOutline, MoreOutline, PictureOutline, RedoOutline, TextOutline, VideoOutline } from 'antd-mobile-icons'
 import { api, apiBlob, fsContentUrl, fsEnrich, fsPreviewUrl, fsThumbUrl, fsUploadUrl, fsZipUrl, isPlainBrowser, json, openExternalDownload, uploadFile } from '../api'
 import { diag } from '../diag'
@@ -9,6 +9,27 @@ function formatSize(size) {
   if (size >= 1024 * 1024) return `${(size / 1024 / 1024).toFixed(1)} MB`
   if (size >= 1024) return `${(size / 1024).toFixed(0)} KB`
   return `${size} B`
+}
+
+// 缩略图三档规格：捏合/按钮切换，列数随屏宽取不同值，档位记忆在本地
+const TIERS = ['s', 'm', 'l']
+const TIER_LABEL = { s: '小', m: '中', l: '大' }
+const TIER_COLS = { narrow: { s: 6, m: 4, l: 3 }, wide: { s: 10, m: 7, l: 5 } }
+
+function dayStart(ms) { const d = new Date(ms); d.setHours(0, 0, 0, 0); return d.getTime() }
+function dayLabel(day) {
+  const d = new Date(day)
+  const diff = Math.round((dayStart(Date.now()) - day) / 86400000)
+  return {
+    base: `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`,
+    tag: diff === 0 ? '今天' : diff === 1 ? '昨天' : null,
+    week: `周${'日一二三四五六'[d.getDay()]}`,
+  }
+}
+function fmtDateTime(ms) {
+  const d = new Date(ms)
+  const p = n => String(n).padStart(2, '0')
+  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 ${p(d.getHours())}:${p(d.getMinutes())}`
 }
 
 // 实况照片配对：同目录同主名的图片+视频（如 IMG_123.JPG + IMG_123.MOV）视为一组，
@@ -65,8 +86,9 @@ function VideoThumb({ path }) {
   </span>
 }
 
-// 文件卡片：APP 端不提供任何删除入口，删除只能在电脑直连硬盘操作
-function FileCard({ entry, thumb, live, selecting, selected, onOpen, onDownload, onToggleSelect, onLongPress }) {
+// 相册瓷砖：纯缩略图，不带文件名/大小/下载按钮（点开预览才显示详情与下载）。
+// APP 端不提供任何删除入口，删除只能在电脑直连硬盘操作。
+function AlbumTile({ entry, thumb, live, selecting, selected, onOpen, onToggleSelect, onLongPress }) {
   // 长按进入多选（手机相册同款交互）：550ms 触发，位移过大/提前松开则取消
   const pressRef = useRef(null)
   const firedRef = useRef(false)
@@ -75,7 +97,7 @@ function FileCard({ entry, thumb, live, selecting, selected, onOpen, onDownload,
     pressRef.current = null
   }
   function startPress(event) {
-    if (entry.dir || selecting) return
+    if (selecting) return
     cancelPress()
     firedRef.current = false
     const t = event.touches?.[0] || event
@@ -98,28 +120,19 @@ function FileCard({ entry, thumb, live, selecting, selected, onOpen, onDownload,
   }
   function handleClick() {
     if (firedRef.current) { firedRef.current = false; return } // 长按已触发选中，忽略后续 click
-    if (selecting) { if (!entry.dir) onToggleSelect(entry); return }
+    if (selecting) { onToggleSelect(entry); return }
     onOpen(entry)
   }
-  return <div className={`file-card${selected ? ' selected' : ''}`}>
-    <div className="file-thumb" onClick={handleClick}
-      onTouchStart={startPress} onTouchEnd={cancelPress} onTouchCancel={cancelPress}
-      onMouseDown={startPress} onMouseUp={cancelPress} onMouseLeave={cancelPress}>
-      {entry.dir
-        ? <FolderOutline className="folder-icon" />
-        : entry.kind === 'image' && thumb
-          ? <img src={thumb} alt={entry.name} />
-          : entry.kind === 'video'
-            ? <VideoThumb path={entry.path} />
-            : iconOf(entry)}
-      {live && <span className="live-badge">LIVE</span>}
-      {selecting && !entry.dir && <span className={`select-check${selected ? ' on' : ''}`}>{selected && <CheckOutline />}</span>}
-    </div>
-    <span className="file-name" title={entry.name}>{entry.name}</span>
-    <span className="file-meta">{entry.dir ? '文件夹' : formatSize(entry.size)}</span>
-    {!entry.dir && !selecting && <div className="file-actions">
-      <Button size="mini" fill="none" onClick={event => { event.stopPropagation(); onDownload(entry) }}><DownlandOutline /> 下载</Button>
-    </div>}
+  return <div className={`album-tile${selected ? ' selected' : ''}`} onClick={handleClick}
+    onTouchStart={startPress} onTouchEnd={cancelPress} onTouchCancel={cancelPress}
+    onMouseDown={startPress} onMouseUp={cancelPress} onMouseLeave={cancelPress}>
+    {entry.kind === 'image' && thumb
+      ? <img src={thumb} alt={entry.name} />
+      : entry.kind === 'video'
+        ? <VideoThumb path={entry.path} />
+        : iconOf(entry)}
+    {live && <span className="live-badge">LIVE</span>}
+    {selecting && <span className={`select-check${selected ? ' on' : ''}`}>{selected && <CheckOutline />}</span>}
   </div>
 }
 
@@ -188,6 +201,18 @@ export default function FilesPage() {
   // 分类过滤：category=null 显示全部；overrides 为 enrich 异步补判结果 {path: category}
   const [category, setCategory] = useState(null)
   const [overrides, setOverrides] = useState({})
+  // EXIF 拍摄时间 {path: epoch millis}，enrich 异步返回；缺失时分组回退上传时间 mtime
+  const [captureTimes, setCaptureTimes] = useState({})
+  // 缩略图档位（小/中/大）：捏合或分段按钮切换，记忆在本地；宽屏列数更多
+  const [tier, setTier] = useState(() => {
+    const saved = localStorage.getItem('fs_album_tier')
+    return TIERS.includes(saved) ? saved : 'm'
+  })
+  const [wide, setWide] = useState(() => window.matchMedia('(min-width: 768px)').matches)
+  const [detailOpen, setDetailOpen] = useState(false)
+  const pageRef = useRef(null)
+  const pinchRef = useRef(null)
+  const pinchedRef = useRef(false)
   // 多选模式：长按文件或点「多选」进入，选中集为文件 path；实况配对视频随图片自动带上
   const [selecting, setSelecting] = useState(false)
   const [selected, setSelected] = useState(() => new Set())
@@ -226,6 +251,23 @@ export default function FilesPage() {
     return categorized.filter(entry => !entry.dir && entry.category === category)
   }, [category, visibleEntries, categorized])
 
+  // 相册式日期分组：优先 EXIF 拍摄时间，无则回退上传时间；组间/组内均按时间倒序（最新在上）
+  const groups = useMemo(() => {
+    const byDay = new Map()
+    gridEntries.filter(entry => !entry.dir).forEach(entry => {
+      const time = captureTimes[entry.path] || entry.modified
+      const day = dayStart(time)
+      if (!byDay.has(day)) byDay.set(day, [])
+      byDay.get(day).push({ entry, time })
+    })
+    return [...byDay.entries()].sort((a, b) => b[0] - a[0]).map(([day, items]) => ({
+      day,
+      items: items.sort((a, b) => b.time - a.time).map(item => item.entry),
+    }))
+  }, [gridEntries, captureTimes])
+  const folders = useMemo(() => visibleEntries.filter(entry => entry.dir), [visibleEntries])
+  const cols = TIER_COLS[wide ? 'wide' : 'narrow'][tier]
+
   const loadStatus = useCallback(async () => {
     try { setStatus(await api('/api/fs/status')) } catch (error) { Toast.show(error.message) }
   }, [])
@@ -248,16 +290,25 @@ export default function FilesPage() {
           })
           .catch(() => {})
       })
-      // tier2 分类异步补判（360/全景）：不阻塞网格渲染；目录已切换则丢弃结果防串数据；
-      // 失败静默（分类栏退化为 tier1 计数）
+      // tier2 异步补判（360/全景分类 + EXIF 拍摄时间）：不阻塞网格渲染；
+      // 目录已切换则丢弃结果防串数据；失败静默（分类退化为 tier1，分组回退上传时间）
       fsEnrich(path)
         .then(view => {
-          if (cwdRef.current !== path || !view?.overrides?.length) return
-          setOverrides(prev => {
-            const next = { ...prev }
-            view.overrides.forEach(item => { next[item.path] = item.category })
-            return next
-          })
+          if (cwdRef.current !== path) return
+          if (view?.captures?.length) {
+            setCaptureTimes(prev => {
+              const next = { ...prev }
+              view.captures.forEach(item => { next[item.path] = item.time })
+              return next
+            })
+          }
+          if (view?.overrides?.length) {
+            setOverrides(prev => {
+              const next = { ...prev }
+              view.overrides.forEach(item => { next[item.path] = item.category })
+              return next
+            })
+          }
         })
         .catch(() => {})
     } catch (error) {
@@ -341,13 +392,84 @@ export default function FilesPage() {
     return () => window.removeEventListener('app-back', onAppBack)
   }, [preview, selecting, cwd])
 
-  // 切目录时退出多选并重置分类过滤，避免选中集/补判结果跨目录残留
+  // 切目录时退出多选并重置分类过滤/拍摄时间，避免选中集/补判结果跨目录残留
   useEffect(() => {
     setSelecting(false)
     setSelected(new Set())
     setCategory(null)
     setOverrides({})
+    setCaptureTimes({})
   }, [cwd])
+
+  // 宽屏判定：≥768px 用更多列，档位对应的列数查 TIER_COLS
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 768px)')
+    const onChange = event => setWide(event.matches)
+    mq.addEventListener('change', onChange)
+    return () => mq.removeEventListener('change', onChange)
+  }, [])
+
+  function applyTier(next) {
+    if (!TIERS.includes(next) || next === tier) return
+    setTier(next)
+    localStorage.setItem('fs_album_tier', next)
+    Toast.show({ content: `缩略图 · ${TIER_LABEL[next]}`, duration: 800 })
+  }
+  function stepTier(dir) {
+    const index = TIERS.indexOf(tier) + dir
+    if (index >= 0 && index < TIERS.length) applyTier(TIERS[index])
+  }
+
+  // 双指捏合调档位：间距比 >1.3 放大一档、<0.75 缩小一档，触发后以当前间距为新基准，
+  // 一次连续捏合可跨多档；touch-action:pan-y 保留单指滚动、屏蔽浏览器原生缩放
+  function touchDist(touches) {
+    const dx = touches[0].clientX - touches[1].clientX
+    const dy = touches[0].clientY - touches[1].clientY
+    return Math.hypot(dx, dy)
+  }
+  function onWallTouchStart(event) {
+    onTouchStart(event)
+    if (event.touches.length === 2) {
+      pinchRef.current = touchDist(event.touches)
+      pinchedRef.current = false
+    } else {
+      pinchRef.current = null
+      pinchedRef.current = false
+    }
+  }
+  function onWallTouchMove(event) {
+    if (!pinchRef.current || event.touches.length !== 2) return
+    const dist = touchDist(event.touches)
+    const ratio = dist / pinchRef.current
+    if (ratio > 1.3) { stepTier(1); pinchRef.current = dist; pinchedRef.current = true }
+    else if (ratio < 0.75) { stepTier(-1); pinchRef.current = dist; pinchedRef.current = true }
+  }
+  function onWallTouchEnd(event) {
+    if (event.touches.length < 2) pinchRef.current = null
+    if (pinchedRef.current) { pinchedRef.current = false; touchRef.current = null; return }
+    onGridTouchEnd(event)
+  }
+
+  // 桌面 Ctrl+滚轮调档位（非 passive 才能 preventDefault 拦截浏览器缩放），累计阈值防抖
+  useEffect(() => {
+    const node = pageRef.current
+    if (!node) return
+    let acc = 0
+    let last = 0
+    const onWheel = event => {
+      if (!event.ctrlKey) return
+      event.preventDefault()
+      const now = Date.now()
+      if (now - last > 400) acc = 0
+      last = now
+      acc += event.deltaY
+      if (acc > 60) { stepTier(-1); acc = 0 }
+      else if (acc < -60) { stepTier(1); acc = 0 }
+    }
+    node.addEventListener('wheel', onWheel, { passive: false })
+    return () => node.removeEventListener('wheel', onWheel)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tier])
 
   // enrich 补判可能让当前分类清零（如全部图片实为全景），自动回到「全部」
   useEffect(() => {
@@ -415,6 +537,7 @@ export default function FilesPage() {
     if (preview?.blob) URL.revokeObjectURL(preview.url)
     setPreview(null)
     setVideoRotate(0)
+    setDetailOpen(false)
   }
 
   // 视频旋转：90°/270° 时先互换元素宽高再旋转，使旋转后恰好贴合预览区，横竖屏自主选择
@@ -624,7 +747,7 @@ export default function FilesPage() {
 
   const crumbs = cwd ? cwd.split('/') : []
 
-  return <div className="files-page">
+  return <div className="files-page" ref={pageRef}>
     {status && !status.available && <div className="offline-banner">{status.message}</div>}
     {status && status.available && <div className="files-status">
       <span>已连接 {status.driveCount || 0} 个存储设备 · 剩余 {formatSize(status.freeSpace)} / 共 {formatSize(status.totalSpace)}</span>
@@ -636,6 +759,11 @@ export default function FilesPage() {
       {cwd && <Button size="mini" color="primary" fill="none" onClick={() => setPickerOpen(true)}><AddOutline /> 上传</Button>}
       {cwd && !selecting && <Button size="mini" fill="none" disabled={!gridEntries.some(entry => !entry.dir)}
         onClick={() => setSelecting(true)}><CheckOutline /> 多选</Button>}
+      {/* 缩略图规格：小/中/大 三档，与双指捏合同步；桌面也可 Ctrl+滚轮 */}
+      <div className="tier-switch" role="group" aria-label="缩略图大小">
+        {TIERS.map(key => <button key={key} className={`tier-btn${tier === key ? ' active' : ''}`}
+          aria-pressed={tier === key} onClick={() => applyTier(key)}>{TIER_LABEL[key]}</button>)}
+      </div>
       {/* 微信式上传：先选类型再调起对应系统选择器，照片/视频走缩略图墙，文件走 SAF 列表 */}
       <input ref={mediaInputRef} type="file" multiple accept="image/*,video/*" hidden onChange={onUpload} />
       <input ref={fileInputRef} type="file" multiple hidden onChange={onUpload} />
@@ -666,14 +794,37 @@ export default function FilesPage() {
       <ProgressBar percent={Math.round(progress.value * 100)} />
     </div>}
 
-    {loading && <div className="empty-tip"><DotLoading color="primary" /> 正在加载</div>}
+    {loading && <div className="album-skeleton" style={{ '--cols': cols }} aria-hidden="true">
+      {Array.from({ length: cols * 3 }).map((_, index) =>
+        <span key={index} className="sk-tile" style={{ animationDelay: `${(index % cols) * 70}ms` }} />)}
+    </div>}
 
-    {!loading && <div className="file-grid" onTouchStart={onTouchStart} onTouchEnd={onGridTouchEnd}
-      onTouchCancel={() => { touchRef.current = null }}>
-      {gridEntries.map(entry => <FileCard key={entry.path} entry={entry} thumb={thumbs[entry.path]}
-        live={!!livePairs[entry.path]} selecting={selecting} selected={selected.has(entry.path)}
-        onOpen={openEntry} onDownload={download} onToggleSelect={toggleSelect} onLongPress={enterSelect} />)}
+    {!loading && <div className="album-wall" style={{ '--cols': cols }}
+      onTouchStart={onWallTouchStart} onTouchMove={onWallTouchMove} onTouchEnd={onWallTouchEnd}
+      onTouchCancel={() => { touchRef.current = null; pinchRef.current = null }}>
+      {!category && folders.length > 0 && <div className="folder-strip">
+        {folders.map(folder => <button key={folder.path} className="folder-chip" onClick={() => navigateTo(folder.path)}>
+          <FolderOutline className="folder-chip-icon" /><span>{folder.name}</span>
+        </button>)}
+      </div>}
+      {groups.map((group, index) => {
+        const label = dayLabel(group.day)
+        return <section className="album-group" key={group.day} style={{ '--gi': Math.min(index, 6) }}>
+          <header className="album-day">
+            <span className="day-title">{label.base}</span>
+            {label.tag && <em className="day-tag">{label.tag}</em>}
+            <span className="day-week">{label.week}</span>
+            <span className="day-count">{group.items.length} 项</span>
+          </header>
+          <div className="album-grid">
+            {group.items.map(entry => <AlbumTile key={entry.path} entry={entry} thumb={thumbs[entry.path]}
+              live={!!livePairs[entry.path]} selecting={selecting} selected={selected.has(entry.path)}
+              onOpen={openEntry} onToggleSelect={toggleSelect} onLongPress={enterSelect} />)}
+          </div>
+        </section>
+      })}
       {!entries.length && !progress && <div className="empty-tip">{cwd ? '此文件夹为空，点击“上传”添加照片或视频，或“新建”创建文件夹' : '暂无可浏览的存储设备，请确认硬盘已插入主机'}</div>}
+      {entries.length > 0 && !groups.length && folders.length > 0 && <div className="empty-tip">该目录只有文件夹，点击上方文件夹进入</div>}
     </div>}
 
     {selecting && <div className="select-bar">
@@ -682,18 +833,16 @@ export default function FilesPage() {
       <Button size="small" fill="none" onClick={exitSelect}>取消</Button>
     </div>}
 
-    <Popup visible={!!preview} onMaskClick={closePreview} bodyClassName="preview-popup">
-      <div onTouchStart={onTouchStart} onTouchEnd={onPreviewTouchEnd}
+    <Popup visible={!!preview} onMaskClick={closePreview} bodyClassName="preview-popup album-preview">
+      <div className="album-preview-inner" onTouchStart={onTouchStart} onTouchEnd={onPreviewTouchEnd}
         onTouchCancel={() => { touchRef.current = null }}>
-      <div className="preview-head">
-        <span>{preview?.entry?.name}</span>
+      <div className="preview-top">
+        <Button size="small" fill="none" onClick={closePreview} aria-label="关闭预览"><CloseOutline /></Button>
         {preview?.kind === 'video' && (
-          <Button size="mini" fill="none" onClick={() => setVideoRotate(r => (r + 90) % 360)}>
+          <Button size="small" fill="none" aria-label="旋转画面" onClick={() => setVideoRotate(r => (r + 90) % 360)}>
             <RedoOutline style={{ transform: `rotate(${videoRotate}deg)`, transition: 'transform .25s' }} />
           </Button>
         )}
-        <Button size="mini" fill="none" onClick={() => download(preview.entry)}>下载</Button>
-        <Button size="mini" fill="none" onClick={closePreview}><CloseOutline /></Button>
       </div>
       <div className="preview-body" ref={previewBodyRef}>
         {preview?.kind === 'image' && <div className="live-preview"
@@ -719,6 +868,28 @@ export default function FilesPage() {
             onError={() => setPreview(prev => ({ ...prev, videoError: true }))} />)}
         {preview?.kind === 'pdf' && <iframe src={preview.url} title={preview.entry.name} />}
       </div>
+      {/* 底部详情栏：文件名 + 拍摄/上传时间 + 大小 + 下载；「详情」展开完整元信息 */}
+      {preview && <div className="album-detail">
+        <div className="detail-main">
+          <div className="detail-text">
+            <strong title={preview.entry.name}>{preview.entry.name}</strong>
+            <span>{captureTimes[preview.entry.path]
+              ? `拍摄于 ${fmtDateTime(captureTimes[preview.entry.path])}`
+              : `上传于 ${fmtDateTime(preview.entry.modified)}`} · {formatSize(preview.entry.size)}</span>
+          </div>
+          <Button size="small" color="primary" onClick={() => download(preview.entry)}><DownlandOutline /> 下载</Button>
+          <Button size="small" fill="none" className="detail-toggle" aria-expanded={detailOpen}
+            onClick={() => setDetailOpen(open => !open)}>详情</Button>
+        </div>
+        {detailOpen && <div className="detail-panel">
+          <div><span>位置</span><b>{preview.entry.path}</b></div>
+          <div><span>大小</span><b>{formatSize(preview.entry.size)}（{preview.entry.size.toLocaleString()} 字节）</b></div>
+          <div><span>类型</span><b>{{ image: '图片', video: '视频', pdf: 'PDF 文档', audio: '音频' }[preview.entry.kind] || '文件'}</b></div>
+          <div><span>拍摄时间</span><b>{captureTimes[preview.entry.path] ? fmtDateTime(captureTimes[preview.entry.path]) : '未含 EXIF 拍摄信息'}</b></div>
+          <div><span>上传时间</span><b>{fmtDateTime(preview.entry.modified)}</b></div>
+          {preview.liveEntry && <div><span>实况配对</span><b>{preview.liveEntry.name}（按住画面播放）</b></div>}
+        </div>}
+      </div>}
       </div>
     </Popup>
 
