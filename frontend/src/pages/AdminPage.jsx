@@ -1,20 +1,11 @@
 import React, { useEffect, useState } from 'react'
 import { api, json } from '../api'
-import { Button, Card, Checkbox, Dialog, Empty, Form, Input, List, ProgressBar, Switch, Tabs, Toast } from 'antd-mobile'
+import { Button, Card, Checkbox, Dialog, Empty, Form, Input, List, Switch, Tabs, Toast } from 'antd-mobile'
+import HostDashboard from '../components/HostDashboard'
 
 function formatGigabytes(bytes) {
   if (!bytes) return '0 GB'
   return `${(bytes / 1024 / 1024 / 1024).toFixed(1)} GB`
-}
-
-function formatUptime(seconds) {
-  if (seconds == null) return '-'
-  const days = Math.floor(seconds / 86400)
-  const hours = Math.floor((seconds % 86400) / 3600)
-  const minutes = Math.floor((seconds % 3600) / 60)
-  if (days > 0) return `${days} 天 ${hours} 小时`
-  if (hours > 0) return `${hours} 小时 ${minutes} 分`
-  return `${minutes} 分`
 }
 
 export default function AdminPage({ initialTab }) {
@@ -30,7 +21,6 @@ export default function AdminPage({ initialTab }) {
   const [grantUser, setGrantUser] = useState(null)
   const [grants, setGrants] = useState([])
   const [spaceStatus, setSpaceStatus] = useState(null)
-  const [hostStatus, setHostStatus] = useState(null)
 
   async function load() {
     try {
@@ -45,11 +35,6 @@ export default function AdminPage({ initialTab }) {
     try { setSpaceStatus(await api('/api/files/status')) } catch { /* 家庭空间不可用时静默降级 */ }
   }
   useEffect(() => { load() }, [])
-
-  async function loadHost() {
-    try { setHostStatus(await api('/api/admin/host-status')) } catch (error) { Toast.show(error.message) }
-  }
-  useEffect(() => { if (active === 'host') loadHost() }, [active])
 
   async function patchEntity(entity, patch) {
     try {
@@ -223,29 +208,7 @@ export default function AdminPage({ initialTab }) {
         <Switch checked={user.enabled} disabled={user.role === 'MASTER'} onChange={enabled => toggleUser(user, enabled)} />
         {user.role !== 'MASTER' && <Button size="small" onClick={() => openPermissions(user)}>权限</Button>}</div></Card>)}</section>}
 
-    {active === 'host' && <section className="content-stack">
-      <div className="section-title"><div><h2>主机状态</h2><p>N1 宿主机的健康度与资源占用</p></div><Button size="small" onClick={loadHost}>刷新</Button></div>
-      {hostStatus === null ? <Empty description="正在读取主机指标" /> : <>
-        <Card title={hostStatus.healthy ? '主机健康' : '主机告警'}>
-          {hostStatus.healthy ? <p>各项指标正常，主机运行良好。</p>
-            : <List>{hostStatus.issues.map(issue => <List.Item key={issue}>{issue}</List.Item>)}</List>}
-        </Card>
-        <div className="metric-grid">
-          <Card><strong>{hostStatus.cpuUsagePercent == null ? '-' : `${hostStatus.cpuUsagePercent.toFixed(0)}%`}</strong><span>CPU 占用</span></Card>
-          <Card><strong>{hostStatus.memory.usedPercent.toFixed(0)}%</strong><span>内存占用</span></Card>
-          <Card><strong>{hostStatus.loadAverage1m == null ? '-' : hostStatus.loadAverage1m.toFixed(2)}</strong><span>负载(1分钟)</span></Card>
-          <Card><strong>{formatUptime(hostStatus.uptimeSeconds)}</strong><span>运行时长</span></Card>
-          {hostStatus.temperatureCelsius != null && <Card><strong>{hostStatus.temperatureCelsius}°C</strong><span>CPU 温度</span></Card>}
-        </div>
-        <Card title="存储空间">
-          {hostStatus.disks.map(disk => <div key={disk.mountPoint} className="host-disk">
-            <div className="form-line"><div className="grow"><strong>{disk.label}</strong><small className="block">{disk.mountPoint}</small></div>
-              <span>{formatGigabytes(disk.usedBytes)} / {formatGigabytes(disk.totalBytes)} · {disk.usedPercent}%</span></div>
-            <ProgressBar percent={disk.usedPercent} color={disk.usedPercent >= 90 ? '#ef4444' : '#4c6fff'} />
-          </div>)}
-        </Card>
-      </>}
-    </section>}
+    {active === 'host' && <HostDashboard />}
 
     {active === 'system' && <section className="content-stack"><div className="metric-grid"><Card><strong>{status?.connected ? '正常' : '断开'}</strong><span>HA WebSocket</span></Card><Card><strong>{status?.entityCount || 0}</strong><span>同步实体</span></Card><Card><strong>{status?.offlineCount || 0}</strong><span>离线项</span></Card></div>
       <Card title="家庭空间存储">{spaceStatus?.available
