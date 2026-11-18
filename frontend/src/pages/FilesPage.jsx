@@ -812,9 +812,14 @@ export default function FilesPage() {
     {!loading && <div className="album-wall" style={{ '--cols': cols }}
       onTouchStart={onWallTouchStart} onTouchMove={onWallTouchMove} onTouchEnd={onWallTouchEnd}
       onTouchCancel={() => { touchRef.current = null; pinchRef.current = null }}>
-      {!category && folders.length > 0 && <div className="folder-strip">
+      {!category && folders.length > 0 && groups.length > 0 && <div className="folder-strip">
         {folders.map(folder => <button key={folder.path} className="folder-chip" onClick={() => navigateTo(folder.path)}>
           <FolderOutline className="folder-chip-icon" /><span>{folder.name}</span>
+        </button>)}
+      </div>}
+      {!category && folders.length > 0 && groups.length === 0 && <div className="folder-grid">
+        {folders.map(folder => <button key={folder.path} className="folder-tile" onClick={() => navigateTo(folder.path)}>
+          <FolderOutline className="folder-tile-icon" /><span className="folder-tile-name">{folder.name}</span>
         </button>)}
       </div>}
       {groups.map((group, index) => {
@@ -834,7 +839,7 @@ export default function FilesPage() {
         </section>
       })}
       {!entries.length && !progress && <div className="empty-tip">{cwd ? '此文件夹为空，点击“上传”添加照片或视频，或“新建”创建文件夹' : '暂无可浏览的存储设备，请确认硬盘已插入主机'}</div>}
-      {entries.length > 0 && !groups.length && folders.length > 0 && <div className="empty-tip">该目录只有文件夹，点击上方文件夹进入</div>}
+      {category && entries.length > 0 && !groups.length && <div className="empty-tip">该分类下暂无内容，切换其它分类或返回全部查看</div>}
     </div>}
 
     {selecting && <div className="select-bar">

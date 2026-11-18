@@ -298,6 +298,12 @@ p { color: #778096; margin-bottom: 0; }
 .folder-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .folder-chip:hover { border-color: #b9c7ff; }
 .folder-chip-icon { flex: 0 0 auto; font-size: 17px; color: var(--primary); }
+/* 纯文件夹目录：网格多行排布（自动换行、整页上下滚动），不再挤成单行横滑 */
+.folder-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 10px; animation: album-rise .4s both; }
+.folder-tile { display: flex; flex-direction: column; align-items: center; gap: 9px; min-width: 0; padding: 18px 8px 13px; border-radius: 14px; border: 1px solid var(--line); background: var(--surface); cursor: pointer; transition: .18s; }
+.folder-tile:hover { border-color: #b9c7ff; transform: translateY(-1px); }
+.folder-tile-icon { font-size: 34px; color: var(--primary); }
+.folder-tile-name { max-width: 100%; font-size: 12px; font-weight: 600; color: #4a5468; text-align: center; line-height: 1.35; word-break: break-all; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .album-group { animation: album-rise .4s both; animation-delay: calc(var(--gi, 0) * 55ms); }
 @keyframes album-rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
 /* 日期头吸顶在 topbar(52px) 之下，滚动时始终知道当前看的是哪天 */
@@ -373,6 +379,8 @@ body.files-selecting .bottom-nav { display: none; }
 :root[data-theme="dark"] .category-chip { background: #192235; color: #c3cadb; }
 :root[data-theme="dark"] .category-chip.active { background: var(--primary); color: #fff; }
 :root[data-theme="dark"] .folder-chip { background: #192235; color: #c3cadb; }
+:root[data-theme="dark"] .folder-tile { background: #192235; }
+:root[data-theme="dark"] .folder-tile-name { color: #c3cadb; }
 :root[data-theme="dark"] .tier-switch { background: #192235; }
 :root[data-theme="dark"] .tier-btn { color: #c3cadb; }
 :root[data-theme="dark"] .tier-btn.active { background: var(--primary); color: #fff; }
