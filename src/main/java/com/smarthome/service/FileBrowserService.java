@@ -1,8 +1,13 @@
 package com.smarthome.service;
 
+import com.smarthome.model.User;
+import com.smarthome.repository.UserRepository;
 import jakarta.annotation.PostConstruct;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -56,6 +61,7 @@ public class FileBrowserService {
 
     private final Path root;
     private final boolean requireMount;
+    private final UserRepository userRepository;
     private final Map<String, Ticket> tickets = new ConcurrentHashMap<>();
     private final Map<String, ZipTicket> zipTickets = new ConcurrentHashMap<>();
     /** tier2 探测缓存：key=path|size|modified，value=分类 key 或 ""（探测过未命中）；纯内存，重启后重探。 */
@@ -64,10 +70,17 @@ public class FileBrowserService {
     private final Map<String, Long> captureCache = new ConcurrentHashMap<>();
     private final SecureRandom random = new SecureRandom();
 
+    public FileBrowserService(String directory, boolean requireMount) {
+        this(directory, requireMount, null);
+    }
+
+    @Autowired
     public FileBrowserService(@Value("${file-browser.directory:./data/family-space}") String directory,
-                              @Value("${file-browser.require-mount:false}") boolean requireMount) {
+                              @Value("${file-browser.require-mount:false}") boolean requireMount,
+                              UserRepository userRepository) {
         this.root = Paths.get(directory).toAbsolutePath().normalize();
         this.requireMount = requireMount;
+        this.userRepository = userRepository;
     }
 
     @PostConstruct
@@ -211,18 +224,76 @@ public class FileBrowserService {
         return rel;
     }
 
+    private String currentUsername() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        return auth == null ? null : auth.getName();
+    }
+
+    private static List<String> partsOf(String rel) {
+        List<String> parts = new ArrayList<>();
+        for (String seg : (rel == null ? "" : rel.replace('\\', '/')).split("/")) {
+            if (!seg.isEmpty()) parts.add(seg);
+        }
+        return parts;
+    }
+
+    private Set<String> usernameKeys() {
+        Set<String> keys = new HashSet<>();
+        if (userRepository == null) return keys; // 单测无用户库：不做私有过滤
+        for (User user : userRepository.findAll()) keys.add(user.getUsername().toLowerCase(Locale.ROOT));
+        return keys;
+    }
+
+    /**
+     * 私有文件夹约定：盘符下一级、以注册用户名命名的目录（如 影音文件/TJ，与照片/视频同级），
+     * 仅该用户本人可见可操作。返回 rel 所属私有目录的主人用户名；非私有路径返回 null。
+     * 只认第二层段名（盘/用户名/…），更深层的同名目录视为普通目录，避免误伤。
+     */
+    private String privateOwnerOf(String rel, Set<String> names) {
+        List<String> parts = partsOf(rel);
+        if (parts.size() < 2) return null;
+        String candidate = parts.get(1);
+        return names.contains(candidate.toLowerCase(Locale.ROOT)) ? candidate : null;
+    }
+
+    private void requireAccess(String rel, Set<String> names) {
+        String owner = privateOwnerOf(rel, names);
+        if (owner != null && !owner.equalsIgnoreCase(currentUsername())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "无权访问他人私有文件夹");
+        }
+    }
+
+    /** 浏览某块盘时确保当前用户的私有文件夹已存在（首次浏览自动创建，离线盘静默跳过）。 */
+    private void ensurePrivateFolder(String rel) {
+        String user = currentUsername();
+        if (user == null || partsOf(rel).size() != 1) return;
+        try {
+            Files.createDirectories(resolve(rel).resolve(user));
+        } catch (IOException | RuntimeException ignored) {
+            // 盘未连接等场景不阻断浏览
+        }
+    }
+
     public List<Entry> list(String rel) {
         requireAvailable();
+        Set<String> names = usernameKeys();
+        requireAccess(rel, names);
+        ensurePrivateFolder(rel);
         Path dir = resolve(rel);
         if (!Files.isDirectory(dir)) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "目录不存在");
         }
+        String currentUser = currentUsername();
         List<Entry> entries = new ArrayList<>();
         try (Stream<Path> stream = Files.list(dir)) {
             stream.forEach(path -> {
                 String name = path.getFileName().toString();
                 if (name.startsWith(".") || isSystemName(name)) return; // 隐藏 .tmp/.thumbs 及 Windows 系统目录
                 boolean isDir = Files.isDirectory(path);
+                if (isDir) {
+                    String owner = privateOwnerOf(relOf(path), names);
+                    if (owner != null && !owner.equalsIgnoreCase(currentUser)) return; // 他人私有文件夹不可见
+                }
                 long size = 0;
                 long modified = 0;
                 try {
@@ -377,6 +448,8 @@ public class FileBrowserService {
 
     public Entry mkdir(String rel, String name) {
         requireAvailable();
+        Set<String> names = usernameKeys();
+        requireAccess(rel, names);
         String clean = sanitizeName(name);
         Path parent = resolve(rel);
         if (!Files.isDirectory(parent)) {
@@ -384,6 +457,7 @@ public class FileBrowserService {
         }
         Path target = parent.resolve(clean).normalize();
         if (!target.startsWith(root)) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "非法路径");
+        requireAccess(relOf(target), names); // 禁止冒名新建他人私有文件夹
         if (Files.exists(target)) throw new IllegalArgumentException("同名文件或文件夹已存在");
         try {
             Files.createDirectory(target);
@@ -398,6 +472,7 @@ public class FileBrowserService {
         if (rel == null || rel.isBlank()) {
             throw new IllegalArgumentException("不能删除根目录");
         }
+        requireAccess(rel, usernameKeys());
         Path target = resolve(rel);
         if (!target.startsWith(root) || target.equals(root)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "非法路径");
@@ -428,6 +503,7 @@ public class FileBrowserService {
      *  rename=自动追加序号（默认）、overwrite=覆盖同名文件、skip=跳过不写入（返回 null）。 */
     public Entry upload(String rel, Path temp, String originalName, String conflict) {
         requireAvailable();
+        requireAccess(rel, usernameKeys());
         Path dir = resolve(rel);
         if (!Files.isDirectory(dir)) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "目标目录不存在");
@@ -525,6 +601,7 @@ public class FileBrowserService {
     /** 供 <img>/<video> 直连的一次性票据。 */
     public String issueTicket(String rel) {
         purgeTickets();
+        requireAccess(rel, usernameKeys());
         Path target = resolve(rel);
         if (!Files.isRegularFile(target)) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "文件不存在");
@@ -559,9 +636,11 @@ public class FileBrowserService {
         purgeTickets();
         if (rels == null || rels.isEmpty()) throw new IllegalArgumentException("未选择文件");
         if (rels.size() > MAX_ZIP_FILES) throw new IllegalArgumentException("一次最多打包 " + MAX_ZIP_FILES + " 个文件");
+        Set<String> names = usernameKeys();
         List<String> cleaned = new ArrayList<>();
         Set<String> dedup = new HashSet<>();
         for (String rel : rels) {
+            requireAccess(rel, names);
             Path target = resolve(rel);
             if (!Files.isRegularFile(target)) {
                 throw new ResponseStatusException(HttpStatus.NOT_FOUND, "文件不存在：" + rel);
@@ -621,6 +700,7 @@ public class FileBrowserService {
 
     /** 网格缩略图（max 320px PNG），仅图片可用。GIF 回原始字节让浏览器原生播放动画（超限退回静态首帧）。 */
     public Path thumbnail(String rel) throws IOException {
+        requireAccess(rel, usernameKeys());
         Path gif = gifOriginal(rel, 8L * 1024 * 1024);
         if (gif != null) return gif;
         return scaledImage(rel, 320, thumbDir(), "png");
@@ -628,6 +708,7 @@ public class FileBrowserService {
 
     /** 照片低清预览（max 1280px JPEG），减少手机流量与解码压力。GIF 回原始字节播放动画（超限退回静态首帧）。 */
     public Path preview(String rel) throws IOException {
+        requireAccess(rel, usernameKeys());
         Path gif = gifOriginal(rel, 30L * 1024 * 1024);
         if (gif != null) return gif;
         return scaledImage(rel, 1280, previewDir(), "jpg");

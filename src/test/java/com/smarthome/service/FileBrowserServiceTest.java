@@ -1,7 +1,12 @@
 package com.smarthome.service;
 
+import com.smarthome.model.User;
+import com.smarthome.repository.UserRepository;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.server.ResponseStatusException;
 
 import javax.imageio.ImageIO;
@@ -20,6 +25,8 @@ import java.util.zip.ZipInputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class FileBrowserServiceTest {
 
@@ -30,6 +37,33 @@ class FileBrowserServiceTest {
         FileBrowserService service = new FileBrowserService(tempDir.toString(), false);
         service.prepareDirectories();
         return service;
+    }
+
+    /** 带用户库（TJ / Bob）的服务：启用私有文件夹过滤与访问控制。 */
+    private FileBrowserService privateService() {
+        UserRepository users = mock(UserRepository.class);
+        User tj = new User();
+        tj.setUsername("TJ");
+        User bob = new User();
+        bob.setUsername("Bob");
+        when(users.findAll()).thenReturn(List.of(tj, bob));
+        FileBrowserService service = new FileBrowserService(tempDir.toString(), false, users);
+        service.prepareDirectories();
+        return service;
+    }
+
+    private void loginAs(String username) {
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(username, null));
+    }
+
+    @AfterEach
+    void clearAuth() {
+        SecurityContextHolder.clearContext();
+    }
+
+    private static boolean is403(Throwable ex) {
+        return ex instanceof ResponseStatusException rse && rse.getStatusCode().value() == 403;
     }
 
     private List<String> zipTo(FileBrowserService service, String ticket) throws IOException {
@@ -251,5 +285,72 @@ class FileBrowserServiceTest {
                 .matches(ex -> ((ResponseStatusException) ex).getStatusCode().value() == 404);
         assertThatThrownBy(() -> service.issueZipTicket(List.of()))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void privateFolderVisibleOnlyToOwnerAndAutoCreatedOnBrowse() throws IOException {
+        FileBrowserService service = privateService();
+        Path drive = tempDir.resolve("影音文件");
+        Files.createDirectories(drive.resolve("照片"));
+        Files.createDirectories(drive.resolve("Bob")); // 他人私有文件夹
+        loginAs("TJ");
+
+        List<String> names = service.list("影音文件").stream()
+                .map(FileBrowserService.Entry::name).toList();
+
+        assertThat(names).contains("照片", "TJ"); // 自己的私有文件夹首次浏览自动创建并可见
+        assertThat(names).doesNotContain("Bob");   // 他人私有文件夹不可见
+        assertThat(drive.resolve("TJ")).exists();
+    }
+
+    @Test
+    void privateFolderOperationsBlockedForNonOwner() throws IOException {
+        FileBrowserService service = privateService();
+        Path drive = tempDir.resolve("影音文件");
+        Files.createDirectories(drive.resolve("TJ"));
+        Files.writeString(drive.resolve("TJ").resolve("secret.jpg"), "private");
+        loginAs("Bob");
+
+        assertThatThrownBy(() -> service.list("影音文件/TJ")).matches(FileBrowserServiceTest::is403);
+        assertThatThrownBy(() -> service.thumbnail("影音文件/TJ/secret.jpg")).matches(FileBrowserServiceTest::is403);
+        assertThatThrownBy(() -> service.preview("影音文件/TJ/secret.jpg")).matches(FileBrowserServiceTest::is403);
+        assertThatThrownBy(() -> service.issueTicket("影音文件/TJ/secret.jpg")).matches(FileBrowserServiceTest::is403);
+        assertThatThrownBy(() -> service.issueZipTicket(List.of("影音文件/TJ/secret.jpg"))).matches(FileBrowserServiceTest::is403);
+        assertThatThrownBy(() -> service.mkdir("影音文件/TJ", "sub")).matches(FileBrowserServiceTest::is403);
+        assertThatThrownBy(() -> service.delete("影音文件/TJ/secret.jpg")).matches(FileBrowserServiceTest::is403);
+    }
+
+    @Test
+    void ownerCanAccessOwnFolderButCannotImpersonateAnotherUser() throws IOException {
+        FileBrowserService service = privateService();
+        Path drive = tempDir.resolve("影音文件");
+        Files.createDirectories(drive.resolve("TJ"));
+        Files.writeString(drive.resolve("TJ").resolve("mine.jpg"), "owned");
+        loginAs("TJ");
+
+        assertThat(service.list("影音文件/TJ").stream().map(FileBrowserService.Entry::name))
+                .contains("mine.jpg");
+        assertThat(service.issueTicket("影音文件/TJ/mine.jpg")).isNotBlank();
+        // 冒名新建他人私有文件夹被拒
+        assertThatThrownBy(() -> service.mkdir("影音文件", "Bob")).matches(FileBrowserServiceTest::is403);
+    }
+
+    @Test
+    void privateFolderOwnerMatchIsCaseInsensitive() throws IOException {
+        FileBrowserService service = privateService();
+        Path drive = tempDir.resolve("影音文件");
+        Files.createDirectories(drive.resolve("tj")); // 小写目录名仍归属 TJ
+        Files.writeString(drive.resolve("tj").resolve("a.jpg"), "x");
+        loginAs("TJ");
+
+        assertThat(service.list("影音文件").stream().map(FileBrowserService.Entry::name))
+                .contains("tj");
+        assertThat(service.list("影音文件/tj").stream().map(FileBrowserService.Entry::name))
+                .contains("a.jpg");
+
+        loginAs("Bob");
+        assertThat(service.list("影音文件").stream().map(FileBrowserService.Entry::name))
+                .doesNotContain("tj");
+        assertThatThrownBy(() -> service.list("影音文件/tj")).matches(FileBrowserServiceTest::is403);
     }
 }
