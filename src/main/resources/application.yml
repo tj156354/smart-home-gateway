@@ -40,6 +40,11 @@ spring:
     console:
       enabled: ${H2_CONSOLE_ENABLED:false}
       path: /h2-console
+  mvc:
+    contentnegotiation:
+      media-types:
+        # .webmanifest 无默认 MIME 映射会退化成 octet-stream，显式声明为标准类型以符合 PWA 规范
+        webmanifest: application/manifest+json
 
 security:
   jwt:
