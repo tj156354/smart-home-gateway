@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ActionSheet, Button, Dialog, Input, Popup, ProgressBar, Toast } from 'antd-mobile'
-import { AddOutline, ArrowsAltOutline, AudioOutline, CameraOutline, CheckOutline, CloseOutline, ContentOutline, DownlandOutline, FileOutline, FolderOutline, GlobalOutline, HistogramOutline, LeftOutline, LoopOutline, MoreOutline, PictureOutline, RedoOutline, TextOutline, VideoOutline } from 'antd-mobile-icons'
-import { api, apiBlob, fsContentUrl, fsEnrich, fsPreviewUrl, fsThumbUrl, fsUploadUrl, fsZipUrl, isPlainBrowser, json, openExternalDownload, uploadFile } from '../api'
+import { AddOutline, ArrowsAltOutline, AudioOutline, CameraOutline, CheckOutline, CloseOutline, ContentOutline, DeleteOutline, DownlandOutline, EditSOutline, FileOutline, FolderOutline, GlobalOutline, HistogramOutline, LeftOutline, LoopOutline, MoreOutline, PictureOutline, RedoOutline, TextOutline, VideoOutline } from 'antd-mobile-icons'
+import { api, apiBlob, fsAlias, fsContentUrl, fsDelete, fsEnrich, fsMove, fsPreviewUrl, fsThumbUrl, fsTrash, fsTrashEmpty, fsTrashPurge, fsTrashRestore, fsUploadUrl, fsZipUrl, isPlainBrowser, json, openExternalDownload, uploadFile } from '../api'
 import { diag } from '../diag'
 
 function formatSize(size) {
@@ -86,13 +86,16 @@ function VideoThumb({ path }) {
   </span>
 }
 
-// 相册瓷砖：纯缩略图，不带文件名/大小/下载按钮（点开预览才显示详情与下载）。
-// APP 端不提供任何删除入口，删除只能在电脑直连硬盘操作。
-function AlbumTile({ entry, thumb, live, selecting, selected, onOpen, onToggleSelect, onLongPress }) {
-  // 长按进入多选（手机相册同款交互）：550ms 触发，位移过大/提前松开则取消
+// 显示别名优先（后端 Entry.alias），真实文件名仍用于配对/分类/下载
+const displayName = entry => entry.alias || entry.name
+
+// 长按手势（550ms 触发，位移过大/提前松开/第二指落下即取消）：相册瓷砖与文件夹卡片共用。
+// consumeClick 吞掉长按触发后的那次 click，避免松手又打开预览/进入目录。
+function useLongPress(onTrigger, disabled) {
   const pressRef = useRef(null)
   const firedRef = useRef(false)
   const multiRef = useRef(null)
+  const moveRef = useRef(null)
   function cancelPress() {
     if (pressRef.current) clearTimeout(pressRef.current)
     pressRef.current = null
@@ -100,42 +103,70 @@ function AlbumTile({ entry, thumb, live, selecting, selected, onOpen, onToggleSe
       window.removeEventListener('touchstart', multiRef.current)
       multiRef.current = null
     }
+    if (moveRef.current) {
+      window.removeEventListener('touchmove', moveRef.current)
+      window.removeEventListener('mousemove', moveRef.current)
+      moveRef.current = null
+    }
   }
   function startPress(event) {
-    if (selecting) return
+    if (disabled) return
     cancelPress()
     firedRef.current = false
     const t = event.touches?.[0] || event
     const start = { x: t.clientX, y: t.clientY }
     pressRef.current = setTimeout(() => {
       pressRef.current = null
-      firedRef.current = true // 标记已触发，松手后的 click 不再打开预览
+      firedRef.current = true
       navigator.vibrate?.(20)
-      onLongPress(entry)
+      onTrigger()
     }, 550)
     const onMove = ev => {
       const p = ev.touches?.[0] || ev
-      if (Math.abs(p.clientX - start.x) > 10 || Math.abs(p.clientY - start.y) > 10) {
-        cancelPress()
-        window.removeEventListener('touchmove', onMove)
-        window.removeEventListener('mousemove', onMove)
-      }
+      if (Math.abs(p.clientX - start.x) > 10 || Math.abs(p.clientY - start.y) > 10) cancelPress()
     }
+    moveRef.current = onMove
     window.addEventListener(event.touches ? 'touchmove' : 'mousemove', onMove)
-    // 第二指落下=捏合调档手势，立即取消长按，避免静止双指误入多选
+    // 第二指落下=捏合调档手势，立即取消长按，避免静止双指误触发
     if (event.touches) {
       multiRef.current = ev => { if (ev.touches.length > 1) cancelPress() }
       window.addEventListener('touchstart', multiRef.current)
     }
   }
+  return {
+    handlers: {
+      onTouchStart: startPress, onTouchEnd: cancelPress, onTouchCancel: cancelPress,
+      onMouseDown: startPress, onMouseUp: cancelPress, onMouseLeave: cancelPress,
+    },
+    consumeClick() {
+      if (firedRef.current) { firedRef.current = false; return true }
+      return false
+    },
+  }
+}
+
+// 文件夹卡片（横条 chip / 网格 tile 两种形态）：点击进入，长按弹操作菜单
+function FolderButton({ folder, variant, onOpen, onLongPress }) {
+  const { handlers, consumeClick } = useLongPress(() => onLongPress(folder), false)
+  const cls = variant === 'chip' ? 'folder-chip' : 'folder-tile'
+  const iconCls = variant === 'chip' ? 'folder-chip-icon' : 'folder-tile-icon'
+  return <button className={cls} {...handlers} onClick={() => { if (!consumeClick()) onOpen(folder) }}>
+    <FolderOutline className={iconCls} />
+    {variant === 'chip' ? <span>{displayName(folder)}</span>
+      : <span className="folder-tile-name">{displayName(folder)}</span>}
+  </button>
+}
+
+// 相册瓷砖：纯缩略图，不带文件名/大小/下载按钮（点开预览才显示详情与下载）。
+// 长按弹出操作菜单（移动/改别名/删除/多选），多选模式下单击勾选。
+function AlbumTile({ entry, thumb, live, selecting, selected, onOpen, onToggleSelect, onLongPress }) {
+  const { handlers, consumeClick } = useLongPress(() => onLongPress(entry), selecting)
   function handleClick() {
-    if (firedRef.current) { firedRef.current = false; return } // 长按已触发选中，忽略后续 click
+    if (consumeClick()) return // 长按已触发菜单，忽略后续 click
     if (selecting) { onToggleSelect(entry); return }
     onOpen(entry)
   }
-  return <div className={`album-tile${selected ? ' selected' : ''}`} onClick={handleClick}
-    onTouchStart={startPress} onTouchEnd={cancelPress} onTouchCancel={cancelPress}
-    onMouseDown={startPress} onMouseUp={cancelPress} onMouseLeave={cancelPress}>
+  return <div className={`album-tile${selected ? ' selected' : ''}`} onClick={handleClick} {...handlers}>
     {entry.kind === 'image' && thumb
       ? <img src={thumb} alt={entry.name} />
       : entry.kind === 'video'
@@ -191,6 +222,59 @@ function askConflict(name) {
   })
 }
 
+// 移动目标选择器：可逐层浏览的目录树，选中一个文件夹后确认移动。
+// 源文件夹自身及其后代禁选（后端同样校验）；根「存储设备」层不可作为目标（必须进某块盘）。
+function MovePicker({ entries, onCancel, onConfirm }) {
+  const [dir, setDir] = useState('')
+  const [folders, setFolders] = useState([])
+  const [loading, setLoading] = useState(false)
+  useEffect(() => {
+    let alive = true
+    setLoading(true)
+    api(`/api/fs/list?path=${encodeURIComponent(dir)}`)
+      .then(list => { if (alive) setFolders(list.filter(item => item.dir)) })
+      .catch(error => { if (alive) Toast.show(error.message) })
+      .finally(() => { if (alive) setLoading(false) })
+    return () => { alive = false }
+  }, [dir])
+  const blocked = folder => entries.some(entry => entry.dir
+    && (folder.path === entry.path || folder.path.startsWith(entry.path + '/')))
+  const crumbs = dir ? dir.split('/') : []
+  return <Popup visible onMaskClick={onCancel} bodyClassName="move-popup">
+    <div className="sheet-head">
+      <strong>移动到…</strong>
+      <Button size="mini" fill="none" onClick={onCancel} aria-label="关闭"><CloseOutline /></Button>
+    </div>
+    <div className="move-crumbs">
+      <button className={dir ? '' : 'active'} onClick={() => setDir('')}>存储设备</button>
+      {crumbs.map((name, index) => {
+        const path = crumbs.slice(0, index + 1).join('/')
+        return <React.Fragment key={path}>
+          <span>/</span>
+          <button className={index === crumbs.length - 1 ? 'active' : ''} onClick={() => setDir(path)}>{name}</button>
+        </React.Fragment>
+      })}
+    </div>
+    <div className="move-list">
+      {dir && <button className="move-item" onClick={() => setDir(dir.includes('/') ? dir.slice(0, dir.lastIndexOf('/')) : '')}>
+        <LeftOutline /> 上级目录
+      </button>}
+      {folders.map(folder => <button key={folder.path} className="move-item" disabled={blocked(folder)}
+        onClick={() => setDir(folder.path)}>
+        <FolderOutline /> <span>{displayName(folder)}</span>
+        {blocked(folder) && <em>不可移入自身</em>}
+      </button>)}
+      {!loading && !folders.length && <div className="empty-tip">此层级没有子文件夹</div>}
+    </div>
+    <div className="move-foot">
+      <span>{dir ? `目标：${dir}` : '请先进入一块盘选择目标文件夹'}</span>
+      <Button size="small" color="primary" disabled={!dir} onClick={() => onConfirm(dir)}>
+        移动到此处（{entries.length} 项）
+      </Button>
+    </div>
+  </Popup>
+}
+
 export default function FilesPage() {
   const [cwd, setCwd] = useState('')
   const [status, setStatus] = useState(null)
@@ -223,9 +307,17 @@ export default function FilesPage() {
   const pageRef = useRef(null)
   const pinchRef = useRef(null)
   const pinchedRef = useRef(false)
-  // 多选模式：长按文件或点「多选」进入，选中集为文件 path；实况配对视频随图片自动带上
+  // 多选模式：点「多选」或长按菜单里的「多选」进入，选中集为文件 path；实况配对视频随图片自动带上
   const [selecting, setSelecting] = useState(false)
   const [selected, setSelected] = useState(() => new Set())
+  // 长按操作菜单 / 别名编辑 / 移动目标选择 / 统一回收站
+  const [actionTarget, setActionTarget] = useState(null)
+  const [aliasEdit, setAliasEdit] = useState(null)
+  const [aliasValue, setAliasValue] = useState('')
+  const [moveRequest, setMoveRequest] = useState(null)
+  const [trashOpen, setTrashOpen] = useState(false)
+  const [trashItems, setTrashItems] = useState([])
+  const [trashLoading, setTrashLoading] = useState(false)
   const [livePlaying, setLivePlaying] = useState(false)
   const liveTimerRef = useRef(null)
   const liveVideoRef = useRef(null)
@@ -715,6 +807,130 @@ export default function FilesPage() {
     setSelected(new Set())
   }
 
+  const chosenEntries = () => {
+    const byPath = new Map(entries.map(entry => [entry.path, entry]))
+    return [...selected].map(path => byPath.get(path)).filter(Boolean)
+  }
+
+  // 移动/删除图片时自动带上实况配对视频，避免拆散一对 LivePhoto
+  function withLivePairs(list) {
+    const out = [...list]
+    list.forEach(entry => {
+      const live = livePairs[entry.path]
+      if (live && !out.some(item => item.path === live.path)) out.push(live)
+    })
+    return out
+  }
+
+  function openAliasEdit(entry) {
+    setAliasEdit(entry)
+    setAliasValue(entry.alias || '')
+  }
+
+  async function saveAlias() {
+    try {
+      const value = aliasValue.trim()
+      await fsAlias(aliasEdit.path, value || null)
+      setAliasEdit(null)
+      Toast.show(value ? '别名已更新' : '别名已清除，恢复显示真实名称')
+      loadList(cwdRef.current)
+    } catch (error) {
+      Toast.show(error.message)
+    }
+  }
+
+  async function confirmMove(target) {
+    const list = moveRequest.entries
+    try {
+      await fsMove(list.map(entry => entry.path), target)
+      setMoveRequest(null)
+      exitSelect()
+      Toast.show(`已移动 ${list.length} 项`)
+      loadList(cwdRef.current)
+      loadStatus()
+    } catch (error) {
+      Toast.show(error.message)
+    }
+  }
+
+  async function deleteEntries(list) {
+    const withLive = withLivePairs(list)
+    const confirmed = await Dialog.confirm({
+      content: `删除 ${withLive.length} 项？将移入回收站，可随时恢复或彻底删除`,
+    })
+    if (!confirmed) return
+    try {
+      await fsDelete(withLive.map(entry => entry.path))
+      exitSelect()
+      Toast.show('已移入回收站')
+      loadList(cwdRef.current)
+      loadStatus()
+    } catch (error) {
+      Toast.show(error.message)
+    }
+  }
+
+  const loadTrash = useCallback(async () => {
+    setTrashLoading(true)
+    try { setTrashItems(await fsTrash()) } catch (error) { Toast.show(error.message) } finally { setTrashLoading(false) }
+  }, [])
+
+  function openTrash() {
+    setTrashOpen(true)
+    loadTrash()
+  }
+
+  async function restoreItem(item) {
+    try {
+      await fsTrashRestore(item.id)
+      Toast.show(`「${item.name}」已恢复到原位置`)
+      loadTrash()
+      loadList(cwdRef.current)
+      loadStatus()
+    } catch (error) {
+      Toast.show(error.message)
+    }
+  }
+
+  async function purgeItem(item) {
+    const confirmed = await Dialog.confirm({ content: `彻底删除「${item.name}」？此操作不可恢复` })
+    if (!confirmed) return
+    try {
+      await fsTrashPurge(item.id)
+      Toast.show('已彻底删除')
+      loadTrash()
+      loadStatus()
+    } catch (error) {
+      Toast.show(error.message)
+    }
+  }
+
+  async function emptyTrash() {
+    const confirmed = await Dialog.confirm({
+      content: `清空回收站（${trashItems.length} 项）？全部彻底删除，不可恢复`,
+    })
+    if (!confirmed) return
+    try {
+      await fsTrashEmpty()
+      Toast.show('回收站已清空')
+      loadTrash()
+      loadStatus()
+    } catch (error) {
+      Toast.show(error.message)
+    }
+  }
+
+  // 长按菜单动作分发：移动/改别名/删除作用于长按项；「多选」保留原相册式批量交互
+  function onActionPick(key) {
+    const entry = actionTarget
+    setActionTarget(null)
+    if (!entry) return
+    if (key === 'move') setMoveRequest({ entries: withLivePairs([entry]) })
+    else if (key === 'alias') openAliasEdit(entry)
+    else if (key === 'delete') deleteEntries([entry])
+    else if (key === 'select') enterSelect(entry)
+  }
+
   async function downloadSelected() {
     const byPath = new Map(entries.map(entry => [entry.path, entry]))
     const chosen = [...selected].map(path => byPath.get(path)).filter(Boolean)
@@ -769,6 +985,7 @@ export default function FilesPage() {
       {cwd && <Button size="mini" color="primary" fill="none" onClick={() => setPickerOpen(true)}><AddOutline /> 上传</Button>}
       {cwd && !selecting && <Button size="mini" fill="none" disabled={!gridEntries.some(entry => !entry.dir)}
         onClick={() => setSelecting(true)}><CheckOutline /> 多选</Button>}
+      <Button size="mini" fill="none" onClick={openTrash}><DeleteOutline /> 回收站</Button>
       {/* 缩略图规格：小/中/大 三档，与双指捏合同步；桌面也可 Ctrl+滚轮 */}
       <div className="tier-switch" role="group" aria-label="缩略图大小">
         {TIERS.map(key => <button key={key} className={`tier-btn${tier === key ? ' active' : ''}`}
@@ -813,14 +1030,12 @@ export default function FilesPage() {
       onTouchStart={onWallTouchStart} onTouchMove={onWallTouchMove} onTouchEnd={onWallTouchEnd}
       onTouchCancel={() => { touchRef.current = null; pinchRef.current = null }}>
       {!category && folders.length > 0 && groups.length > 0 && <div className="folder-strip">
-        {folders.map(folder => <button key={folder.path} className="folder-chip" onClick={() => navigateTo(folder.path)}>
-          <FolderOutline className="folder-chip-icon" /><span>{folder.name}</span>
-        </button>)}
+        {folders.map(folder => <FolderButton key={folder.path} folder={folder} variant="chip"
+          onOpen={entry => navigateTo(entry.path)} onLongPress={setActionTarget} />)}
       </div>}
       {!category && folders.length > 0 && groups.length === 0 && <div className="folder-grid">
-        {folders.map(folder => <button key={folder.path} className="folder-tile" onClick={() => navigateTo(folder.path)}>
-          <FolderOutline className="folder-tile-icon" /><span className="folder-tile-name">{folder.name}</span>
-        </button>)}
+        {folders.map(folder => <FolderButton key={folder.path} folder={folder} variant="tile"
+          onOpen={entry => navigateTo(entry.path)} onLongPress={setActionTarget} />)}
       </div>}
       {groups.map((group, index) => {
         const label = dayLabel(group.day)
@@ -834,7 +1049,7 @@ export default function FilesPage() {
           <div className="album-grid">
             {group.items.map(entry => <AlbumTile key={entry.path} entry={entry} thumb={thumbs[entry.path]}
               live={!!livePairs[entry.path]} selecting={selecting} selected={selected.has(entry.path)}
-              onOpen={openEntry} onToggleSelect={toggleSelect} onLongPress={enterSelect} />)}
+              onOpen={openEntry} onToggleSelect={toggleSelect} onLongPress={setActionTarget} />)}
           </div>
         </section>
       })}
@@ -845,6 +1060,8 @@ export default function FilesPage() {
     {selecting && <div className="select-bar">
       <span className="select-count">已选 {selected.size} 项{selected.size ? ` · ${formatSize(entries.filter(entry => selected.has(entry.path)).reduce((sum, entry) => sum + (entry.size || 0), 0))}` : ''}</span>
       <Button size="small" color="primary" disabled={!selected.size} onClick={downloadSelected}><DownlandOutline /> 下载</Button>
+      <Button size="small" disabled={!selected.size} onClick={() => setMoveRequest({ entries: withLivePairs(chosenEntries()) })}><ArrowsAltOutline /> 移动</Button>
+      <Button size="small" color="danger" disabled={!selected.size} onClick={() => deleteEntries(chosenEntries())}><DeleteOutline /> 删除</Button>
       <Button size="small" fill="none" onClick={exitSelect}>取消</Button>
     </div>}
 
@@ -887,7 +1104,7 @@ export default function FilesPage() {
       {preview && <div className="album-detail">
         <div className="detail-main">
           <div className="detail-text">
-            <strong title={preview.entry.name}>{preview.entry.name}</strong>
+            <strong title={preview.entry.name}>{displayName(preview.entry)}</strong>
             <span>{captureTimes[preview.entry.path]
               ? `拍摄于 ${fmtDateTime(captureTimes[preview.entry.path])}`
               : `上传于 ${fmtDateTime(preview.entry.modified)}`} · {formatSize(preview.entry.size)}</span>
@@ -916,5 +1133,62 @@ export default function FilesPage() {
         if (action.key === 'media') mediaInputRef.current?.click()
         else fileInputRef.current?.click()
       }} />
+
+    {/* 长按操作菜单：文件夹与文件通用；「多选」仅文件提供（保留相册式批量交互） */}
+    <ActionSheet visible={!!actionTarget} cancelText="取消"
+      extra={actionTarget ? displayName(actionTarget) : ''}
+      actions={[
+        { text: '移动', key: 'move' },
+        { text: '修改别名', key: 'alias' },
+        { text: '删除', key: 'delete', danger: true },
+        ...(actionTarget && !actionTarget.dir ? [{ text: '多选', key: 'select' }] : []),
+      ]}
+      onClose={() => setActionTarget(null)}
+      onAction={action => onActionPick(action.key)} />
+
+    {/* 别名编辑：只改 APP 内显示名，磁盘真实路径/文件名不变 */}
+    <Popup visible={!!aliasEdit} onMaskClick={() => setAliasEdit(null)} bodyClassName="alias-popup">
+      <div className="sheet-head">
+        <strong>修改别名</strong>
+        <Button size="mini" fill="none" onClick={() => setAliasEdit(null)} aria-label="关闭"><CloseOutline /></Button>
+      </div>
+      <div className="alias-body">
+        <span className="alias-real">真实名称：{aliasEdit?.name}</span>
+        <Input placeholder="输入别名（留空保存即恢复真实名称）" value={aliasValue} onChange={setAliasValue}
+          onEnterPress={saveAlias} clearable />
+        <div className="alias-actions">
+          <Button size="small" color="primary" onClick={saveAlias}>保存</Button>
+          <Button size="small" fill="none" onClick={() => setAliasEdit(null)}>取消</Button>
+        </div>
+        <p className="settings-tip">别名仅影响 APP 内显示，电脑直连硬盘看到的仍是真实名称；下载与预览不受影响。</p>
+      </div>
+    </Popup>
+
+    {moveRequest && <MovePicker entries={moveRequest.entries}
+      onCancel={() => setMoveRequest(null)} onConfirm={confirmMove} />}
+
+    {/* 统一回收站：聚合所有在线盘的删除项，可恢复/彻底删除/清空 */}
+    <Popup visible={trashOpen} onMaskClick={() => setTrashOpen(false)} bodyClassName="trash-popup">
+      <div className="sheet-head">
+        <strong>回收站</strong>
+        <Button size="mini" color="danger" fill="none" disabled={!trashItems.length} onClick={emptyTrash}>清空</Button>
+        <Button size="mini" fill="none" onClick={() => setTrashOpen(false)} aria-label="关闭"><CloseOutline /></Button>
+      </div>
+      <div className="trash-list">
+        {trashItems.map(item => <div className="trash-item" key={item.id}>
+          <div className="trash-info">
+            <strong>{item.dir && <FolderOutline className="trash-dir-icon" />}{item.name}</strong>
+            <span>原位置：{item.originalPath}</span>
+            <span>{fmtDateTime(item.deletedAt)} · {item.deletedBy || '未知'} · {formatSize(item.size)} · {item.drive}</span>
+          </div>
+          <div className="trash-actions">
+            <Button size="mini" color="primary" fill="none" onClick={() => restoreItem(item)}>恢复</Button>
+            <Button size="mini" color="danger" fill="none" onClick={() => purgeItem(item)}>彻底删除</Button>
+          </div>
+        </div>)}
+        {!trashLoading && !trashItems.length && <div className="empty-tip">回收站为空</div>}
+        {trashLoading && <div className="empty-tip">加载中…</div>}
+      </div>
+    </Popup>
   </div>
 }

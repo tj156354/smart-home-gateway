@@ -1,5 +1,6 @@
 package com.smarthome.service;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smarthome.model.User;
 import com.smarthome.repository.UserRepository;
 import jakarta.annotation.PostConstruct;
@@ -68,6 +69,9 @@ public class FileBrowserService {
     private final Map<String, String> enrichCache = new ConcurrentHashMap<>();
     /** 拍摄时间探测缓存：key=path|size|modified，value=epoch millis（0=探测过但无 EXIF 日期）。 */
     private final Map<String, Long> captureCache = new ConcurrentHashMap<>();
+    /** 显示别名：key=相对路径，value=别名。只改展示不改磁盘真实文件名，持久化在 root/.aliases.json（主机盘，不随外接盘拔插丢失）。 */
+    private final Map<String, String> aliases = new ConcurrentHashMap<>();
+    private final ObjectMapper json = new ObjectMapper();
     private final SecureRandom random = new SecureRandom();
 
     public FileBrowserService(String directory, boolean requireMount) {
@@ -93,6 +97,54 @@ public class FileBrowserService {
         } catch (IOException ex) {
             // 外接硬盘未连接等场景不应阻止网关启动，状态接口会报告降级。
         }
+        loadAliases();
+    }
+
+    private Path aliasFile() {
+        return root.resolve(".aliases.json");
+    }
+
+    private void loadAliases() {
+        try {
+            if (Files.isRegularFile(aliasFile())) {
+                Map<String, String> saved = json.readValue(aliasFile().toFile(),
+                        json.getTypeFactory().constructMapType(HashMap.class, String.class, String.class));
+                aliases.putAll(saved);
+            }
+        } catch (IOException | RuntimeException ignored) {
+            // 别名文件缺失/损坏按无别名处理，不阻断启动
+        }
+    }
+
+    private synchronized void saveAliases() {
+        try {
+            Files.createDirectories(root);
+            Path temp = root.resolve(".aliases.json.tmp");
+            json.writeValue(temp.toFile(), aliases);
+            try {
+                Files.move(temp, aliasFile(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException ex) {
+                Files.move(temp, aliasFile(), StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (IOException ex) {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "别名保存失败", ex);
+        }
+    }
+
+    /** 设置/清除显示别名（alias 为空即清除）。别名仅影响展示，真实路径与文件名不变。 */
+    public void setAlias(String rel, String alias) {
+        if (rel == null || rel.isBlank()) throw new IllegalArgumentException("路径不能为空");
+        requireAccess(rel, usernameKeys());
+        requireNotSystemPath(rel);
+        if (alias == null || alias.isBlank()) {
+            if (aliases.remove(rel) != null) saveAliases();
+            return;
+        }
+        String clean = alias.trim().replace('/', '_').replace('\\', '_');
+        if (clean.equals(".") || clean.equals("..")) throw new IllegalArgumentException("别名不合法");
+        if (clean.length() > 60) throw new IllegalArgumentException("别名过长（最多 60 字符）");
+        aliases.put(rel, clean);
+        saveAliases();
     }
 
     public Path root() {
@@ -263,6 +315,20 @@ public class FileBrowserService {
         }
     }
 
+    /** 点前缀段（.tmp/.thumbs/.trash 等）为系统隐藏目录，禁止经通用文件操作接口触碰。 */
+    private void requireNotSystemPath(String rel) {
+        for (String seg : partsOf(rel)) {
+            if (seg.startsWith(".")) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "系统隐藏目录不可操作");
+            }
+        }
+    }
+
+    /** 生产模式下第一层目录是硬盘挂载点，移动/删除会破坏挂载，一律禁止。 */
+    private boolean isDriveRoot(String rel) {
+        return requireMount && partsOf(rel).size() == 1;
+    }
+
     /** 浏览某块盘时确保当前用户的私有文件夹已存在（首次浏览自动创建，离线盘静默跳过）。 */
     private void ensurePrivateFolder(String rel) {
         String user = currentUsername();
@@ -303,14 +369,18 @@ public class FileBrowserService {
                     // 单个文件读取失败不影响整目录列举。
                 }
                 entries.add(new Entry(name, relOf(path), isDir, size, modified,
-                        isDir ? "dir" : kindOf(name), null, false, false));
+                        isDir ? "dir" : kindOf(name), null, false, false, aliases.get(relOf(path))));
             });
         } catch (IOException | UncheckedIOException ex) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "存储离线，读取目录失败（硬盘可能未连接）", ex);
         }
         entries.sort(Comparator.comparing((Entry e) -> !e.dir())
-                .thenComparing(e -> e.name().toLowerCase(Locale.ROOT)));
+                .thenComparing(e -> displayName(e).toLowerCase(Locale.ROOT)));
         return classify(entries);
+    }
+
+    private static String displayName(Entry entry) {
+        return entry.alias() != null && !entry.alias().isBlank() ? entry.alias() : entry.name();
     }
 
     /**
@@ -346,7 +416,7 @@ public class FileBrowserService {
             boolean liveVideo = liveVideos.contains(entry.path());
             String category = MediaClassifier.tier1(entry.name(), entry.kind(), live, liveVideo);
             result.add(new Entry(entry.name(), entry.path(), false, entry.size(), entry.modified(),
-                    entry.kind(), category, live, liveVideo));
+                    entry.kind(), category, live, liveVideo, entry.alias()));
         }
         return result;
     }
@@ -464,15 +534,145 @@ public class FileBrowserService {
         } catch (IOException ex) {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "创建文件夹失败", ex);
         }
-        return new Entry(clean, relOf(target), true, 0, System.currentTimeMillis(), "dir", null, false, false);
+        return new Entry(clean, relOf(target), true, 0, System.currentTimeMillis(), "dir", null, false, false,
+                aliases.get(relOf(target)));
     }
 
+    /**
+     * 移动文件/文件夹到目标目录（支持批量）。同盘原子改名瞬间完成；
+     * 跨盘退化为复制+删除源。先整体预校验（权限/存在/自身 descendant/重名）再执行，
+     * 避免批量移动到一半才报重名。移动后别名映射随路径迁移。
+     */
+    public List<Entry> move(List<String> rels, String targetRel) {
+        requireAvailable();
+        if (rels == null || rels.isEmpty()) throw new IllegalArgumentException("未选择要移动的项目");
+        if (targetRel == null || targetRel.isBlank()) throw new IllegalArgumentException("请选择目标文件夹");
+        Set<String> names = usernameKeys();
+        requireAccess(targetRel, names);
+        requireNotSystemPath(targetRel);
+        Path targetDir = resolve(targetRel);
+        if (!Files.isDirectory(targetDir)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "目标文件夹不存在");
+        }
+        String targetClean = relOf(targetDir);
+        List<Path> sources = new ArrayList<>();
+        List<String> sourceRels = new ArrayList<>();
+        Set<String> dedup = new HashSet<>();
+        for (String rel : rels) {
+            requireAccess(rel, names);
+            requireNotSystemPath(rel);
+            if (isDriveRoot(rel)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "不能移动磁盘根目录");
+            Path source = resolve(rel);
+            if (!Files.exists(source)) {
+                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "文件或文件夹不存在：" + rel);
+            }
+            String cleanRel = relOf(source);
+            if (!dedup.add(cleanRel)) continue;
+            if (cleanRel.equals(targetClean) || targetClean.startsWith(cleanRel + "/")) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "不能移动到自身或其子文件夹内");
+            }
+            if (source.getParent().equals(targetDir)) continue; // 已在目标目录，跳过
+            if (Files.exists(targetDir.resolve(source.getFileName().toString()))) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "目标文件夹已存在同名项：" + source.getFileName());
+            }
+            sources.add(source);
+            sourceRels.add(cleanRel);
+        }
+        List<Entry> moved = new ArrayList<>();
+        for (int i = 0; i < sources.size(); i++) {
+            Path source = sources.get(i);
+            Path dest = targetDir.resolve(source.getFileName().toString());
+            try {
+                movePath(source, dest);
+            } catch (IOException ex) {
+                throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
+                        "移动失败：" + source.getFileName(), ex);
+            }
+            remapAliases(sourceRels.get(i), relOf(dest));
+            dropMediaCache(sourceRels.get(i));
+            boolean isDir = Files.isDirectory(dest);
+            long size = 0;
+            long modified = System.currentTimeMillis();
+            try {
+                if (!isDir) size = Files.size(dest);
+                modified = Files.getLastModifiedTime(dest).toMillis();
+            } catch (IOException ignored) {
+                // 元信息读取失败不影响移动结果
+            }
+            String name = dest.getFileName().toString();
+            moved.add(new Entry(name, relOf(dest), isDir, size, modified,
+                    isDir ? "dir" : kindOf(name), null, false, false, aliases.get(relOf(dest))));
+        }
+        return moved;
+    }
+
+    /** 别名映射随路径迁移：被移动路径及其全部后代的别名键改写到新位置。 */
+    private void remapAliases(String fromRel, String toRel) {
+        Map<String, String> updates = new HashMap<>();
+        List<String> removals = new ArrayList<>();
+        for (Map.Entry<String, String> entry : aliases.entrySet()) {
+            String key = entry.getKey();
+            if (key.equals(fromRel)) {
+                updates.put(toRel, entry.getValue());
+                removals.add(key);
+            } else if (key.startsWith(fromRel + "/")) {
+                updates.put(toRel + key.substring(fromRel.length()), entry.getValue());
+                removals.add(key);
+            }
+        }
+        if (updates.isEmpty()) return;
+        removals.forEach(aliases::remove);
+        aliases.putAll(updates);
+        saveAliases();
+    }
+
+    private void dropMediaCache(String rel) {
+        try {
+            Files.deleteIfExists(thumbDir().resolve(cacheKey(rel) + ".png"));
+            Files.deleteIfExists(previewDir().resolve(cacheKey(rel) + ".jpg"));
+        } catch (IOException ignored) {
+            // 缓存清理失败不影响主操作
+        }
+    }
+
+    /** 同盘原子移动；跨盘（EXDEV）或不支持原子移动时退化为复制+删源。 */
+    private void movePath(Path source, Path dest) throws IOException {
+        try {
+            Files.move(source, dest, StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException ex) {
+            copyTree(source, dest);
+            deleteRecursive(source);
+        }
+    }
+
+    private void copyTree(Path source, Path dest) throws IOException {
+        if (Files.isDirectory(source)) {
+            Files.createDirectories(dest);
+            try (Stream<Path> children = Files.list(source)) {
+                for (Path child : children.toList()) {
+                    copyTree(child, dest.resolve(child.getFileName().toString()));
+                }
+            }
+        } else {
+            Files.copy(source, dest, StandardCopyOption.COPY_ATTRIBUTES);
+        }
+    }
+
+    /**
+     * 删除 = 移入该盘隐藏回收站 <盘>/.trash/<id>/（data/ 放原物，meta.json 记原路径）。
+     * 同盘移动瞬间完成，不占主机系统盘空间；统一回收站接口跨盘聚合展示，可恢复/彻底删除。
+     */
     public void delete(String rel) {
         requireAvailable();
         if (rel == null || rel.isBlank()) {
             throw new IllegalArgumentException("不能删除根目录");
         }
         requireAccess(rel, usernameKeys());
+        requireNotSystemPath(rel);
+        if (isDriveRoot(rel)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "不能删除磁盘根目录");
+        }
         Path target = resolve(rel);
         if (!target.startsWith(root) || target.equals(root)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "非法路径");
@@ -480,14 +680,139 @@ public class FileBrowserService {
         if (!Files.exists(target)) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "文件或文件夹不存在");
         }
+        boolean isDir = Files.isDirectory(target);
+        Path driveRoot = requireMount ? resolve(partsOf(rel).get(0)) : root;
+        String id = System.currentTimeMillis() + "_" + randomHex(6);
+        Path bucket = driveRoot.resolve(".trash").resolve(id);
         try {
-            deleteRecursive(target);
-            // 顺带清理缓存
-            Files.deleteIfExists(thumbDir().resolve(cacheKey(rel) + ".png"));
-            Files.deleteIfExists(previewDir().resolve(cacheKey(rel) + ".jpg"));
+            long size = isDir ? treeSize(target) : Files.size(target);
+            Files.createDirectories(bucket.resolve("data"));
+            movePath(target, bucket.resolve("data").resolve(target.getFileName().toString()));
+            TrashMeta meta = new TrashMeta(rel, target.getFileName().toString(),
+                    System.currentTimeMillis(), currentUsername(), isDir, size);
+            json.writeValue(bucket.resolve("meta.json").toFile(), meta);
         } catch (IOException ex) {
-            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "删除失败", ex);
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "移入回收站失败", ex);
         }
+        dropMediaCache(rel);
+    }
+
+    private long treeSize(Path dir) throws IOException {
+        try (Stream<Path> walk = Files.walk(dir)) {
+            long sum = 0;
+            for (Path path : walk.filter(Files::isRegularFile).toList()) {
+                sum += Files.size(path);
+            }
+            return sum;
+        }
+    }
+
+    private String randomHex(int bytes) {
+        byte[] buffer = new byte[bytes];
+        random.nextBytes(buffer);
+        StringBuilder sb = new StringBuilder();
+        for (byte b : buffer) sb.append(String.format("%02x", b));
+        return sb.toString();
+    }
+
+    /** 统一回收站：聚合所有在线盘的 .trash；他人私有文件夹里删的东西对非主人不可见。 */
+    public List<TrashItem> trash() {
+        List<Path> drives = requireMount ? aliveDriveMounts()
+                : (Files.isDirectory(root) ? List.of(root) : List.of());
+        Set<String> names = usernameKeys();
+        String currentUser = currentUsername();
+        List<TrashItem> items = new ArrayList<>();
+        for (Path drive : drives) {
+            Path trashDir = drive.resolve(".trash");
+            if (!Files.isDirectory(trashDir)) continue;
+            try (Stream<Path> buckets = Files.list(trashDir)) {
+                for (Path bucket : buckets.filter(Files::isDirectory).toList()) {
+                    TrashMeta meta = readTrashMeta(bucket);
+                    if (meta == null) continue;
+                    String owner = privateOwnerOf(meta.originalRel(), names);
+                    if (owner != null && !owner.equalsIgnoreCase(currentUser)) continue;
+                    items.add(new TrashItem(relOf(bucket), meta.name(), meta.originalRel(),
+                            meta.deletedAt(), meta.deletedBy(), meta.dir(), meta.size(),
+                            drive.getFileName().toString()));
+                }
+            } catch (IOException | UncheckedIOException ignored) {
+                // 单块盘回收站读取失败不影响其余盘
+            }
+        }
+        items.sort(Comparator.comparingLong(TrashItem::deletedAt).reversed());
+        return items;
+    }
+
+    private TrashMeta readTrashMeta(Path bucket) {
+        Path metaFile = bucket.resolve("meta.json");
+        if (!Files.isRegularFile(metaFile)) return null;
+        try {
+            return json.readValue(metaFile.toFile(), TrashMeta.class);
+        } catch (IOException | RuntimeException ex) {
+            return null; // 损坏的元数据按不可见处理，仍可经清空回收站之外的磁盘直连清理
+        }
+    }
+
+    /** 校验回收站桶路径合法性（必须位于某盘 .trash 下），返回桶路径与元数据。 */
+    private Path trashBucket(String id) {
+        if (id == null || id.isBlank()) throw new IllegalArgumentException("回收站条目不能为空");
+        Path bucket = resolve(id);
+        if (!bucket.startsWith(root) || bucket.getParent() == null
+                || !".trash".equals(bucket.getParent().getFileName().toString())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "非法回收站路径");
+        }
+        if (!Files.isDirectory(bucket)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "回收站条目不存在");
+        }
+        return bucket;
+    }
+
+    /** 恢复到原路径；原位置已有同名项时报 409，原上级目录不存在则重建。 */
+    public void restoreTrash(String id) {
+        Path bucket = trashBucket(id);
+        TrashMeta meta = readTrashMeta(bucket);
+        if (meta == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "回收站元数据缺失");
+        requireAccess(meta.originalRel(), usernameKeys());
+        Path original = resolve(meta.originalRel());
+        if (Files.exists(original)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "原位置已存在同名项，请先移走或删除后再恢复");
+        }
+        Path payload = bucket.resolve("data").resolve(meta.name());
+        if (!Files.exists(payload)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "回收站内容缺失");
+        }
+        try {
+            Files.createDirectories(original.getParent());
+            movePath(payload, original);
+            Files.deleteIfExists(bucket.resolve("meta.json"));
+            deleteRecursive(bucket);
+        } catch (IOException ex) {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "恢复失败", ex);
+        }
+    }
+
+    /** 彻底删除单个回收站条目（不可恢复），顺带清理其原路径的别名映射。 */
+    public void purgeTrash(String id) {
+        Path bucket = trashBucket(id);
+        TrashMeta meta = readTrashMeta(bucket);
+        if (meta != null) requireAccess(meta.originalRel(), usernameKeys());
+        try {
+            deleteRecursive(bucket);
+        } catch (IOException ex) {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "彻底删除失败", ex);
+        }
+        if (meta != null) {
+            boolean removed = aliases.keySet().removeIf(key ->
+                    key.equals(meta.originalRel()) || key.startsWith(meta.originalRel() + "/"));
+            if (removed) saveAliases();
+        }
+    }
+
+    /** 清空当前用户可见的全部回收站条目，返回清除数量。 */
+    public int emptyTrash() {
+        List<TrashItem> items = trash();
+        for (TrashItem item : items) purgeTrash(item.id());
+        return items.size();
     }
 
     private void deleteRecursive(Path path) throws IOException {
@@ -533,7 +858,7 @@ public class FileBrowserService {
         String kind = kindOf(storedName);
         if ("image".equals(kind)) splitMotionPhoto(dir, storedName, target, size, conflict);
         return new Entry(storedName, relOf(target), false, size, System.currentTimeMillis(), kind,
-                MediaClassifier.tier1(storedName, kind, false, false), false, false);
+                MediaClassifier.tier1(storedName, kind, false, false), false, false, aliases.get(relOf(target)));
     }
 
     /** 动态照片拆分：上传的 JPEG 若内嵌 MP4（小米/安卓 Motion Photo），落盘后把视频抽成同主名 .mp4，
@@ -859,7 +1184,21 @@ public class FileBrowserService {
     }
 
     public record Entry(String name, String path, boolean dir, long size, long modified, String kind,
-                        String category, boolean live, boolean liveVideo) {}
+                        String category, boolean live, boolean liveVideo, String alias) {}
+
+    /** 回收站条目：id=桶相对路径（盘/.trash/桶号），供恢复/彻底删除接口消费。 */
+    public record TrashItem(String id, String name, String originalPath, long deletedAt, String deletedBy,
+                            boolean dir, long size, String drive) {}
+
+    /** 回收站桶内 meta.json 的持久化结构。 */
+    public record TrashMeta(String originalRel, String name, long deletedAt, String deletedBy,
+                            boolean dir, long size) {}
+
+    public record MoveRequest(List<String> paths, String target) {}
+
+    public record PathsRequest(List<String> paths) {}
+
+    public record TrashRequest(String id) {}
 
     public record EnrichView(List<Override> overrides, List<Capture> captures, int scanned, int cached) {}
 

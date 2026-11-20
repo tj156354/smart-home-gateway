@@ -63,7 +63,68 @@ public class FileBrowserController {
         return entry;
     }
 
-    // 不提供删除端点：APP/网页端禁止任何删除操作，删除只能在电脑直连硬盘进行
+    // 删除 = 移入统一回收站（各盘隐藏 .trash），可恢复；彻底删除/清空回收站见 /trash/* 端点
+
+    /** 设置/清除显示别名：只改 APP 内展示名，磁盘真实路径与文件名不变。 */
+    @PostMapping("/alias")
+    public Map<String, String> alias(@RequestBody Map<String, String> body, Authentication authentication) {
+        String path = body.get("path");
+        String alias = body.get("alias");
+        fs.setAlias(path, alias);
+        audit.record(authentication.getName(), "FS_ALIAS", path, alias, true);
+        return Map.of("path", path == null ? "" : path, "alias", alias == null ? "" : alias);
+    }
+
+    /** 批量移动文件/文件夹到目标目录（同盘瞬间完成，跨盘复制+删源）。 */
+    @PostMapping("/move")
+    public List<FileBrowserService.Entry> move(@RequestBody FileBrowserService.MoveRequest body,
+                                               Authentication authentication) {
+        List<FileBrowserService.Entry> moved = fs.move(body.paths(), body.target());
+        audit.record(authentication.getName(), "FS_MOVE", body.target(), String.valueOf(moved.size()), true);
+        return moved;
+    }
+
+    /** 批量删除：逐项移入所在盘的回收站。 */
+    @PostMapping("/delete")
+    public Map<String, Integer> delete(@RequestBody FileBrowserService.PathsRequest body,
+                                       Authentication authentication) {
+        List<String> paths = body.paths() == null ? List.of() : body.paths();
+        if (paths.isEmpty()) throw new IllegalArgumentException("未选择要删除的项目");
+        for (String path : paths) {
+            fs.delete(path);
+            audit.record(authentication.getName(), "FS_DELETE", path, null, true);
+        }
+        return Map.of("deleted", paths.size());
+    }
+
+    /** 统一回收站：聚合所有在线盘，他人私有文件夹的删除项对非主人不可见。 */
+    @GetMapping("/trash")
+    public List<FileBrowserService.TrashItem> trash() {
+        return fs.trash();
+    }
+
+    @PostMapping("/trash/restore")
+    public Map<String, String> restore(@RequestBody FileBrowserService.TrashRequest body,
+                                       Authentication authentication) {
+        fs.restoreTrash(body.id());
+        audit.record(authentication.getName(), "FS_RESTORE", body.id(), null, true);
+        return Map.of("restored", body.id());
+    }
+
+    @PostMapping("/trash/purge")
+    public Map<String, String> purge(@RequestBody FileBrowserService.TrashRequest body,
+                                     Authentication authentication) {
+        fs.purgeTrash(body.id());
+        audit.record(authentication.getName(), "FS_PURGE", body.id(), null, true);
+        return Map.of("purged", body.id());
+    }
+
+    @PostMapping("/trash/empty")
+    public Map<String, Integer> emptyTrash(Authentication authentication) {
+        int count = fs.emptyTrash();
+        audit.record(authentication.getName(), "FS_TRASH_EMPTY", String.valueOf(count), null, true);
+        return Map.of("purged", count);
+    }
 
     @PostMapping("/upload")
     public FileBrowserService.Entry upload(@RequestParam(defaultValue = "") String path,

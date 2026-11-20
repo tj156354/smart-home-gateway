@@ -358,6 +358,11 @@ p { color: #778096; margin-bottom: 0; }
 /* 多选期间隐藏底部悬浮导航：窄屏下它会盖住 sticky 多选栏的批量下载按钮 */
 body.files-selecting .bottom-nav { display: none; }
 .select-count { flex: 1; min-width: 0; font-size: 13px; color: #6c7689; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 窄屏批量栏按钮增多（下载/移动/删除/取消）：计数独占一行，按钮换行排布避免挤压溢出 */
+@media (max-width: 560px) {
+  .select-bar { flex-wrap: wrap; row-gap: 8px; }
+  .select-count { flex-basis: 100%; }
+}
 /* 实况照片预览：静图上叠播配对视频，左下角提示按住播放 */
 .live-preview { position: relative; max-width: 100%; max-height: 100%; display: grid; place-content: center; }
 .live-preview img { max-width: 100%; max-height: calc(86vh - 120px); object-fit: contain; }
@@ -365,6 +370,40 @@ body.files-selecting .bottom-nav { display: none; }
 .live-preview .live-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .live-hint { position: absolute; left: 10px; bottom: 10px; padding: 2px 10px; border-radius: 10px; background: rgba(13,20,32,.55); color: #fff; font-size: 11px; letter-spacing: .5px; pointer-events: none; }
 .settings-popup { border-radius: 18px 18px 0 0; background: var(--surface); }
+/* ===== 长按操作配套弹层：别名编辑 / 移动目标选择 / 统一回收站 ===== */
+.sheet-head { display: flex; align-items: center; gap: 10px; padding: 14px 16px 10px; }
+.sheet-head strong { flex: 1; font-size: 16px; }
+.alias-popup { border-radius: 18px 18px 0 0; background: var(--surface); padding-bottom: env(safe-area-inset-bottom); }
+.alias-body { display: flex; flex-direction: column; gap: 12px; padding: 4px 16px 18px; }
+.alias-real { font-size: 12px; color: #9aa2b3; word-break: break-all; }
+.alias-body .adm-input { background: rgba(120, 130, 150, .12); border-radius: 8px; padding: 8px 10px; }
+.alias-actions { display: flex; gap: 10px; }
+.move-popup { display: flex; flex-direction: column; height: 70vh; border-radius: 18px 18px 0 0; background: var(--surface); padding-bottom: env(safe-area-inset-bottom); box-sizing: border-box; }
+.move-crumbs { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; padding: 0 16px 8px; font-size: 12px; color: #9aa2b3; }
+.move-crumbs button { border: 0; background: none; padding: 2px 4px; font-size: 12px; color: var(--primary); cursor: pointer; }
+.move-crumbs button.active { color: #4a5468; font-weight: 700; }
+.move-list { flex: 1; min-height: 0; overflow-y: auto; padding: 0 10px; }
+.move-item { display: flex; align-items: center; gap: 9px; width: 100%; padding: 12px 10px; border: 0; border-bottom: 1px solid var(--line); background: none; font-size: 14px; color: #4a5468; cursor: pointer; text-align: left; }
+.move-item span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.move-item em { font-style: normal; font-size: 11px; color: #9aa2b3; }
+.move-item:disabled { opacity: .45; cursor: not-allowed; }
+.move-item .antd-mobile-icon, .move-item svg { flex: 0 0 auto; color: var(--primary); }
+.move-foot { display: flex; align-items: center; gap: 10px; padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
+.move-foot span { flex: 1; min-width: 0; font-size: 12px; color: #6c7689; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trash-popup { display: flex; flex-direction: column; height: 76vh; border-radius: 18px 18px 0 0; background: var(--surface); padding-bottom: env(safe-area-inset-bottom); box-sizing: border-box; }
+.trash-list { flex: 1; min-height: 0; overflow-y: auto; padding: 0 16px; }
+.trash-item { display: flex; align-items: center; gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.trash-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.trash-info strong { display: flex; align-items: center; gap: 6px; font-size: 14px; word-break: break-all; }
+.trash-dir-icon { flex: 0 0 auto; color: var(--primary); }
+.trash-info span { font-size: 11px; color: #9aa2b3; word-break: break-all; }
+.trash-actions { flex: 0 0 auto; display: flex; flex-direction: column; gap: 4px; }
+:root[data-theme="dark"] .alias-popup,
+:root[data-theme="dark"] .move-popup,
+:root[data-theme="dark"] .trash-popup { background: #192235; }
+:root[data-theme="dark"] .move-crumbs button.active { color: #c3cadb; }
+:root[data-theme="dark"] .move-item { color: #c3cadb; }
+:root[data-theme="dark"] .trash-info strong { color: #edf0f7; }
 .settings-body { padding: 16px; display: flex; flex-direction: column; gap: 14px; }
 .settings-body h3 { font-size: 17px; }
 .settings-section { display: flex; flex-direction: column; gap: 8px; }

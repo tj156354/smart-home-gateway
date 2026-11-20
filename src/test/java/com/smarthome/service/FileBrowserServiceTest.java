@@ -353,4 +353,241 @@ class FileBrowserServiceTest {
                 .doesNotContain("tj");
         assertThatThrownBy(() -> service.list("影音文件/tj")).matches(FileBrowserServiceTest::is403);
     }
+
+    // ===== 显示别名 =====
+
+    @Test
+    void aliasShowsInListAndPersistsAcrossRestart() throws IOException {
+        FileBrowserService service = service();
+        Files.createDirectories(tempDir.resolve("影音文件"));
+        service.setAlias("影音文件", "家庭影音");
+
+        FileBrowserService.Entry entry = service.list("").stream()
+                .filter(e -> e.path().equals("影音文件")).findFirst().orElseThrow();
+        assertThat(entry.name()).isEqualTo("影音文件"); // 真实名不变（配对/分类/下载依赖它）
+        assertThat(entry.alias()).isEqualTo("家庭影音");
+
+        // 重启（新实例重新加载 .aliases.json）后别名仍在
+        FileBrowserService reloaded = new FileBrowserService(tempDir.toString(), false);
+        reloaded.prepareDirectories();
+        assertThat(reloaded.list("").stream()
+                .filter(e -> e.path().equals("影音文件")).findFirst().orElseThrow().alias())
+                .isEqualTo("家庭影音");
+
+        // 置空即清除，恢复显示真实名称
+        service.setAlias("影音文件", "  ");
+        assertThat(service.list("").stream()
+                .filter(e -> e.path().equals("影音文件")).findFirst().orElseThrow().alias()).isNull();
+    }
+
+    @Test
+    void aliasOnOthersPrivateFolderRejected() throws IOException {
+        FileBrowserService service = privateService();
+        Files.createDirectories(tempDir.resolve("影音文件").resolve("TJ"));
+        loginAs("Bob");
+        assertThatThrownBy(() -> service.setAlias("影音文件/TJ", "伪装"))
+                .matches(FileBrowserServiceTest::is403);
+    }
+
+    // ===== 移动 =====
+
+    @Test
+    void moveFileBetweenFoldersCarriesAlias() throws IOException {
+        FileBrowserService service = service();
+        Files.createDirectories(tempDir.resolve("drive/src"));
+        Files.createDirectories(tempDir.resolve("drive/dst"));
+        Files.writeString(tempDir.resolve("drive/src/a.txt"), "hello");
+        service.setAlias("drive/src/a.txt", "别名A");
+
+        List<FileBrowserService.Entry> moved = service.move(List.of("drive/src/a.txt"), "drive/dst");
+
+        assertThat(moved).hasSize(1);
+        assertThat(moved.get(0).path()).isEqualTo("drive/dst/a.txt");
+        assertThat(moved.get(0).alias()).isEqualTo("别名A");
+        assertThat(tempDir.resolve("drive/src/a.txt")).doesNotExist();
+        assertThat(Files.readString(tempDir.resolve("drive/dst/a.txt"))).isEqualTo("hello");
+        assertThat(service.list("drive/dst").get(0).alias()).isEqualTo("别名A");
+    }
+
+    @Test
+    void moveFolderRemapsDescendantAliases() throws IOException {
+        FileBrowserService service = service();
+        Files.createDirectories(tempDir.resolve("drive/src/sub"));
+        Files.createDirectories(tempDir.resolve("drive/dst"));
+        Files.writeString(tempDir.resolve("drive/src/sub/a.txt"), "x");
+        service.setAlias("drive/src", "源目录");
+        service.setAlias("drive/src/sub/a.txt", "深层别名");
+
+        service.move(List.of("drive/src"), "drive/dst");
+
+        assertThat(tempDir.resolve("drive/dst/src/sub/a.txt")).exists();
+        assertThat(tempDir.resolve("drive/src")).doesNotExist();
+        assertThat(service.list("drive/dst").get(0).alias()).isEqualTo("源目录");
+        assertThat(service.list("drive/dst/src/sub").get(0).alias()).isEqualTo("深层别名");
+        // 旧路径的别名键已迁走：原地重建同名目录不再继承旧别名
+        Files.createDirectories(tempDir.resolve("drive/src"));
+        assertThat(service.list("drive").stream()
+                .filter(e -> e.path().equals("drive/src")).findFirst().orElseThrow().alias()).isNull();
+    }
+
+    @Test
+    void moveRejectsIntoSelfDescendantAndCollision() throws IOException {
+        FileBrowserService service = service();
+        Files.createDirectories(tempDir.resolve("drive/src/sub"));
+        Files.createDirectories(tempDir.resolve("drive/dst"));
+        Files.writeString(tempDir.resolve("drive/src/a.txt"), "x");
+        Files.writeString(tempDir.resolve("drive/dst/a.txt"), "occupied");
+
+        assertThatThrownBy(() -> service.move(List.of("drive/src"), "drive/src/sub"))
+                .isInstanceOf(ResponseStatusException.class)
+                .matches(ex -> ((ResponseStatusException) ex).getStatusCode().value() == 400);
+        assertThatThrownBy(() -> service.move(List.of("drive/src/a.txt"), "drive/dst"))
+                .isInstanceOf(ResponseStatusException.class)
+                .matches(ex -> ((ResponseStatusException) ex).getStatusCode().value() == 409);
+        assertThat(tempDir.resolve("drive/src/a.txt")).exists(); // 预校验失败不动源文件
+        // 已在目标目录的项跳过，不报错
+        assertThat(service.move(List.of("drive/dst/a.txt"), "drive/dst")).isEmpty();
+    }
+
+    @Test
+    void moveBlockedForOthersPrivateFolder() throws IOException {
+        FileBrowserService service = privateService();
+        Path drive = tempDir.resolve("影音文件");
+        Files.createDirectories(drive.resolve("TJ"));
+        Files.createDirectories(drive.resolve("照片"));
+        Files.writeString(drive.resolve("TJ").resolve("secret.jpg"), "private");
+        loginAs("Bob");
+
+        assertThatThrownBy(() -> service.move(List.of("影音文件/TJ/secret.jpg"), "影音文件/照片"))
+                .matches(FileBrowserServiceTest::is403);
+        assertThatThrownBy(() -> service.move(List.of("影音文件/照片"), "影音文件/TJ"))
+                .matches(FileBrowserServiceTest::is403);
+    }
+
+    // ===== 删除入回收站 / 恢复 / 彻底删除 =====
+
+    @Test
+    void deleteMovesToTrashAndRestorePutsBack() throws IOException {
+        FileBrowserService service = service();
+        Files.createDirectories(tempDir.resolve("drive"));
+        Files.writeString(tempDir.resolve("drive/a.txt"), "hello");
+        loginAs("TJ");
+
+        service.delete("drive/a.txt");
+
+        assertThat(tempDir.resolve("drive/a.txt")).doesNotExist();
+        // .trash 点前缀自动隐藏（登录用户浏览时自动创建的私有文件夹仍可见）
+        assertThat(service.list("drive").stream().map(FileBrowserService.Entry::name))
+                .doesNotContain("a.txt", ".trash");
+        List<FileBrowserService.TrashItem> items = service.trash();
+        assertThat(items).hasSize(1);
+        FileBrowserService.TrashItem item = items.get(0);
+        assertThat(item.name()).isEqualTo("a.txt");
+        assertThat(item.originalPath()).isEqualTo("drive/a.txt");
+        assertThat(item.deletedBy()).isEqualTo("TJ");
+        assertThat(item.dir()).isFalse();
+        assertThat(item.size()).isEqualTo(5);
+
+        service.restoreTrash(item.id());
+
+        assertThat(Files.readString(tempDir.resolve("drive/a.txt"))).isEqualTo("hello");
+        assertThat(service.trash()).isEmpty();
+    }
+
+    @Test
+    void deleteFolderKeepsTreeIntactForRestore() throws IOException {
+        FileBrowserService service = service();
+        Files.createDirectories(tempDir.resolve("drive/album/sub"));
+        Files.writeString(tempDir.resolve("drive/album/a.jpg"), "12345");
+        Files.writeString(tempDir.resolve("drive/album/sub/b.jpg"), "123");
+
+        service.delete("drive/album");
+
+        List<FileBrowserService.TrashItem> items = service.trash();
+        assertThat(items).hasSize(1);
+        assertThat(items.get(0).dir()).isTrue();
+        assertThat(items.get(0).size()).isEqualTo(8);
+
+        service.restoreTrash(items.get(0).id());
+
+        assertThat(Files.readString(tempDir.resolve("drive/album/a.jpg"))).isEqualTo("12345");
+        assertThat(Files.readString(tempDir.resolve("drive/album/sub/b.jpg"))).isEqualTo("123");
+    }
+
+    @Test
+    void restoreCollisionReports409AndKeepsItem() throws IOException {
+        FileBrowserService service = service();
+        Files.createDirectories(tempDir.resolve("drive"));
+        Files.writeString(tempDir.resolve("drive/a.txt"), "old");
+        service.delete("drive/a.txt");
+        Files.writeString(tempDir.resolve("drive/a.txt"), "new");
+
+        String id = service.trash().get(0).id();
+        assertThatThrownBy(() -> service.restoreTrash(id))
+                .isInstanceOf(ResponseStatusException.class)
+                .matches(ex -> ((ResponseStatusException) ex).getStatusCode().value() == 409);
+        assertThat(service.trash()).hasSize(1);
+        assertThat(Files.readString(tempDir.resolve("drive/a.txt"))).isEqualTo("new");
+    }
+
+    @Test
+    void purgeAndEmptyTrashRemovePermanently() throws IOException {
+        FileBrowserService service = service();
+        Files.createDirectories(tempDir.resolve("drive"));
+        Files.writeString(tempDir.resolve("drive/a.txt"), "x");
+        Files.writeString(tempDir.resolve("drive/b.txt"), "y");
+        service.delete("drive/a.txt");
+        service.delete("drive/b.txt");
+        assertThat(service.trash()).hasSize(2);
+
+        service.purgeTrash(service.trash().get(0).id());
+        assertThat(service.trash()).hasSize(1);
+        assertThat(service.emptyTrash()).isEqualTo(1);
+        assertThat(service.trash()).isEmpty();
+        // 开发模式（requireMount=false）回收站统一落在根 .trash；生产模式则各盘各自 .trash
+        assertThat(tempDir.resolve(".trash")).exists();
+        try (var buckets = Files.list(tempDir.resolve(".trash"))) {
+            assertThat(buckets.count()).isZero();
+        }
+    }
+
+    @Test
+    void trashHidesOthersPrivateItemsAndBlocksRestore() throws IOException {
+        FileBrowserService service = privateService();
+        Path drive = tempDir.resolve("影音文件");
+        Files.createDirectories(drive.resolve("TJ"));
+        Files.createDirectories(drive.resolve("Bob"));
+        Files.writeString(drive.resolve("TJ").resolve("tj.jpg"), "tj");
+        Files.writeString(drive.resolve("Bob").resolve("bob.jpg"), "bob");
+
+        loginAs("Bob");
+        service.delete("影音文件/Bob/bob.jpg");
+        String bobItemId = service.trash().get(0).id();
+        assertThat(service.trash()).hasSize(1);
+
+        loginAs("TJ");
+        service.delete("影音文件/TJ/tj.jpg");
+        List<FileBrowserService.TrashItem> tjView = service.trash();
+        assertThat(tjView).hasSize(1); // 只看见自己的
+        assertThat(tjView.get(0).name()).isEqualTo("tj.jpg");
+        assertThatThrownBy(() -> service.restoreTrash(bobItemId)).matches(FileBrowserServiceTest::is403);
+        assertThatThrownBy(() -> service.purgeTrash(bobItemId)).matches(FileBrowserServiceTest::is403);
+    }
+
+    @Test
+    void deleteRejectsRootSystemPathsAndMissing() throws IOException {
+        FileBrowserService service = service();
+        Files.createDirectories(tempDir.resolve("drive"));
+
+        assertThatThrownBy(() -> service.delete("")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.delete("drive/.trash/whatever"))
+                .isInstanceOf(ResponseStatusException.class)
+                .matches(ex -> ((ResponseStatusException) ex).getStatusCode().value() == 400);
+        assertThatThrownBy(() -> service.delete("drive/no-such.txt"))
+                .isInstanceOf(ResponseStatusException.class)
+                .matches(ex -> ((ResponseStatusException) ex).getStatusCode().value() == 404);
+        assertThatThrownBy(() -> service.restoreTrash("drive/a.txt"))
+                .isInstanceOf(ResponseStatusException.class)
+                .matches(ex -> ((ResponseStatusException) ex).getStatusCode().value() == 403);
+    }
 }

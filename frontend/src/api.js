@@ -139,6 +139,15 @@ export async function fsZipUrl(paths) {
   return withBase(`/api/fs/zip?ticket=${encodeURIComponent(ticket)}`)
 }
 
+// 长按操作/批量管理：显示别名（不改磁盘真实名）、移动、删除入回收站、回收站管理
+export const fsAlias = (path, alias) => api('/api/fs/alias', json('POST', { path, alias }))
+export const fsMove = (paths, target) => api('/api/fs/move', json('POST', { paths, target }))
+export const fsDelete = paths => api('/api/fs/delete', json('POST', { paths }))
+export const fsTrash = () => api('/api/fs/trash')
+export const fsTrashRestore = id => api('/api/fs/trash/restore', json('POST', { id }))
+export const fsTrashPurge = id => api('/api/fs/trash/purge', json('POST', { id }))
+export const fsTrashEmpty = () => api('/api/fs/trash/empty', json('POST', {}))
+
 // 下载：壳 versionCode>=4 的 WebView 装了 DownloadListener，location.href 会被接管为系统下载任务；
 // 旧壳退回调起系统浏览器；纯浏览器优先 fetch+blob 本地落盘（见 openExternalDownload 内注释）
 export const SHELL_WITH_DOWNLOAD_LISTENER = 4
