@@ -9,8 +9,11 @@
 #    两批同时判定“未挂载”就会往同一目录叠挂第二层；
 #  - 每轮先自愈：叠挂压回一层、同源多挂载点只留无后缀正规目录、源设备消失的懒卸载；
 #  - 挂载前再核一次目标挂载点，已挂同源设备则跳过，杜绝任何路径下的重复挂载。
+# 探针缓存：blkid 对无文件系统分区不写缓存、每次真读盘，cron 每分钟扫会唤醒硬盘致休眠失效；
+# 故按分区身份缓存探针结果（含空分区），存 /run 重启自清，REFRESH=1 清缓存重探。
 ROOT=/mnt/usb
 mkdir -p "$ROOT"
+CACHE=/run/remount-usb-probe.cache
 
 exec 9>/run/remount-usb.lock
 flock -n 9 || exit 0
@@ -19,6 +22,7 @@ flock -n 9 || exit 0
 # 用途：容器 recreate 后不会继承已存在的 bind（rslave 只传新事件），
 # 部署重建容器后跑一次 REFRESH=1 让容器重新看见盘。
 if [ "$REFRESH" = "1" ]; then
+  rm -f "$CACHE"
   awk -v r="$ROOT/" 'index($2, r) == 1 {print $2}' /proc/mounts | while IFS= read -r mp; do
     umount -l "$mp" 2>/dev/null
   done
@@ -63,7 +67,17 @@ for dev in /dev/sd*[0-9] /dev/nvme*n[0-9]p[0-9]; do
   [ -e "$dev" ] || continue
   # 系统盘保护：J3160 的 sda1-3 是引导/系统/存储池，绝不碰
   case "$dev" in /dev/sda*) continue ;; esac
-  fstype=$(blkid -o value -s TYPE "$dev" 2>/dev/null)
+  name=$(basename "$dev")
+  key="$name:$(cat "/sys/class/block/$name/start" 2>/dev/null):$(cat "/sys/class/block/$name/size" 2>/dev/null)"
+  line=$(awk -F'\t' -v k="$key" '$1==k{print; exit}' "$CACHE" 2>/dev/null)
+  if [ -n "$line" ]; then
+    IFS="$(printf '\t')" read -r _ fstype label uuid <<<"$line"
+  else
+    fstype=$(blkid -o value -s TYPE "$dev" 2>/dev/null)
+    label=$(blkid -o value -s LABEL "$dev" 2>/dev/null)
+    uuid=$(blkid -o value -s UUID "$dev" 2>/dev/null)
+    printf '%s\t%s\t%s\t%s\n' "$key" "$fstype" "$label" "$uuid" >>"$CACHE"
+  fi
   case "$fstype" in
     ntfs | vfat | exfat | ext4 | ext3 | ext2) ;;
     *) continue ;;
@@ -77,8 +91,6 @@ for dev in /dev/sd*[0-9] /dev/nvme*n[0-9]p[0-9]; do
       / | /vol1 | /vol1/* | /boot | /boot/* | /vol00) continue ;;
     esac
   fi
-  label=$(blkid -o value -s LABEL "$dev" 2>/dev/null)
-  uuid=$(blkid -o value -s UUID "$dev" 2>/dev/null)
   base=${label:-$uuid}
   [ -z "$base" ] && base=$(basename "$dev")
   base=$(echo "$base" | tr ' ' '_')
