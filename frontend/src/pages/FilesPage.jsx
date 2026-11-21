@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ActionSheet, Button, Dialog, Input, Popup, ProgressBar, Toast } from 'antd-mobile'
 import { AddOutline, ArrowsAltOutline, AudioOutline, CameraOutline, CheckOutline, CloseOutline, ContentOutline, DeleteOutline, DownlandOutline, EditSOutline, FileOutline, FolderOutline, GlobalOutline, HistogramOutline, LeftOutline, LoopOutline, MoreOutline, PictureOutline, RedoOutline, TextOutline, VideoOutline } from 'antd-mobile-icons'
-import { api, apiBlob, fsAlias, fsContentUrl, fsDelete, fsEnrich, fsMove, fsPreviewUrl, fsThumbUrl, fsTrash, fsTrashEmpty, fsTrashPurge, fsTrashRestore, fsUploadUrl, fsZipUrl, isPlainBrowser, json, openExternalDownload, uploadFile } from '../api'
+import { api, apiBlob, fsAlias, fsAlbumPlaces, fsAlbumPhotosByGroup, fsAlbumPhotosByPlace, fsAlbumSimilar, fsAlbumStatus, fsContentUrl, fsDelete, fsEnrich, fsMove, fsPreviewUrl, fsThumbUrl, fsTrash, fsTrashEmpty, fsTrashPurge, fsTrashRestore, fsUploadUrl, fsZipUrl, isPlainBrowser, json, openExternalDownload, uploadFile } from '../api'
 import { diag } from '../diag'
 
 function formatSize(size) {
@@ -177,6 +177,52 @@ function AlbumTile({ entry, thumb, live, selecting, selected, onOpen, onToggleSe
   </div>
 }
 
+// 智能相册缩略图懒加载：滚入可视区才取 blob，结果缓存进共享 Map（跨桶/封面复用），
+// 避免一个地点桶聚合上千张照片时一次性拉满缩略图撑爆内存。cache 为 useRef(new Map())。
+function useLazyThumb(rel, cache) {
+  const ref = useRef(null)
+  const [src, setSrc] = useState(() => (rel && cache.get(rel)) || null)
+  useEffect(() => {
+    if (!rel || src) return
+    const node = ref.current
+    if (!node) return
+    let alive = true
+    const io = new IntersectionObserver(entries => {
+      if (!entries.some(e => e.isIntersecting)) return
+      io.disconnect()
+      apiBlob(fsThumbUrl(rel))
+        .then(blob => {
+          const url = URL.createObjectURL(blob)
+          cache.set(rel, url)
+          if (alive) setSrc(url)
+        })
+        .catch(() => {})
+    }, { rootMargin: '300px' })
+    io.observe(node)
+    return () => { alive = false; io.disconnect() }
+  }, [rel, src, cache])
+  return [ref, src]
+}
+
+// 分类桶卡片：封面缩略图 + 名称 + 数量，点击进入该桶的照片墙
+function BucketCard({ coverRel, label, count, cache, onOpen }) {
+  const [ref, src] = useLazyThumb(coverRel, cache)
+  return <button className="bucket-card" ref={ref} onClick={onOpen}>
+    <span className="bucket-cover">{src ? <img src={src} alt="" /> : <PictureOutline className="file-icon" />}</span>
+    <span className="bucket-label" title={label}>{label}</span>
+    <span className="bucket-count">{count} 项</span>
+  </button>
+}
+
+// 智能相册照片瓷砖：复用 AlbumTile 的长按/多选/预览交互，缩略图走懒加载
+function AlbumDrillTile({ entry, cache, selecting, selected, onOpen, onToggleSelect, onLongPress }) {
+  const [ref, src] = useLazyThumb(entry.path, cache)
+  return <div className="album-drill-tile" ref={ref}>
+    <AlbumTile entry={entry} thumb={src} live={false} selecting={selecting} selected={selected}
+      onOpen={onOpen} onToggleSelect={onToggleSelect} onLongPress={onLongPress} />
+  </div>
+}
+
 // 分类栏：iOS 相册「媒体类型」式胶囊入口，顺序固定，只渲染当前目录 count>0 的分类。
 // 计数与过滤用后端 category 字段（tier1）+ enrich 补判（tier2）；旧后端无该字段时计数全 0，整栏自动隐藏。
 const CATEGORY_DEFS = [
@@ -326,6 +372,19 @@ export default function FilesPage() {
   // 故用 ref 记录最新层级，navigateTo/goUp 每次同步改写，杜绝陈旧闭包。
   const cwdRef = useRef('')
 
+  // 智能相册（仅存储设备根层）：albumView 切换 存储设备/地点/相似；albumBucket 为钻入的桶。
+  // 照片来自后台 SQLite 索引（/api/fs/album/*），与目录浏览的 entries 相互独立。
+  const [albumView, setAlbumView] = useState('all') // 'all' | 'place' | 'similar'
+  const [albumBuckets, setAlbumBuckets] = useState([])
+  const [albumBucket, setAlbumBucket] = useState(null) // { type, key, label }
+  const [albumPhotos, setAlbumPhotos] = useState([])
+  const [albumLoading, setAlbumLoading] = useState(false)
+  const [albumIndexing, setAlbumIndexing] = useState(false)
+  const [albumTick, setAlbumTick] = useState(0) // 自增触发桶内照片重取（移动/删除/别名后刷新）
+  const albumThumbsRef = useRef(new Map()) // 懒加载缩略图缓存 rel→objectURL
+  const albumBucketRef = useRef(null)
+  albumBucketRef.current = albumBucket
+
   const { livePairs, hiddenLiveVideos } = useMemo(() => {
     const paired = pairLivePhotos(entries)
     return { livePairs: paired.pairs, hiddenLiveVideos: paired.hidden }
@@ -369,6 +428,23 @@ export default function FilesPage() {
   }, [gridEntries, captureTimes])
   const folders = useMemo(() => visibleEntries.filter(entry => entry.dir), [visibleEntries])
   const cols = TIER_COLS[wide ? 'wide' : 'narrow'][tier]
+
+  // 智能相册钻入桶的日期分组：拍摄时间优先（索引已含 EXIF），无则回退上传时间
+  const albumGroups = useMemo(() => {
+    const byDay = new Map()
+    albumPhotos.forEach(entry => {
+      const time = entry.capture || entry.modified
+      const day = dayStart(time)
+      if (!byDay.has(day)) byDay.set(day, [])
+      byDay.get(day).push({ entry, time })
+    })
+    return [...byDay.entries()].sort((a, b) => b[0] - a[0]).map(([day, items]) => ({
+      day,
+      items: items.sort((a, b) => b.time - a.time).map(item => item.entry),
+    }))
+  }, [albumPhotos])
+  // 多选/批量下载的作用列表：钻入智能相册桶时为桶内照片，否则为当前目录条目
+  const activeEntries = albumBucket ? albumPhotos : entries
 
   const loadStatus = useCallback(async () => {
     try { setStatus(await api('/api/fs/status')) } catch (error) { Toast.show(error.message) }
@@ -479,12 +555,14 @@ export default function FilesPage() {
     if (swipeRight(event)) closePreview()
   }
 
-  // APP 壳返回键优先级链：预览层 > 多选模式 > 文件夹层级（事件由 App.jsx 派发）
+  // APP 壳返回键优先级链：预览层 > 多选 > 相册桶 > 相册分类视图 > 文件夹层级（事件由 App.jsx 派发）
   useEffect(() => {
     const onAppBack = event => {
       try {
         if (preview) { diag('appback:preview'); closePreview(); event.preventDefault(); return }
         if (selecting) { diag('appback:select'); exitSelect(); event.preventDefault(); return }
+        if (albumBucket) { diag('appback:bucket'); setAlbumBucket(null); setAlbumPhotos([]); event.preventDefault(); return }
+        if (albumView !== 'all') { diag('appback:albumview'); switchAlbumView('all'); event.preventDefault(); return }
         if (goUp()) { diag('appback:up'); event.preventDefault() } else diag('appback:pass')
       } catch (error) {
         diag(`appback:err:${error?.message}`)
@@ -492,16 +570,80 @@ export default function FilesPage() {
     }
     window.addEventListener('app-back', onAppBack)
     return () => window.removeEventListener('app-back', onAppBack)
-  }, [preview, selecting, cwd])
+  }, [preview, selecting, cwd, albumBucket, albumView])
 
-  // 切目录时退出多选并重置分类过滤/拍摄时间，避免选中集/补判结果跨目录残留
+  // 切目录时退出多选并重置分类过滤/拍摄时间，避免选中集/补判结果跨目录残留；
+  // 进入具体目录时收起智能相册视图（回到根层默认展示存储设备）
   useEffect(() => {
     setSelecting(false)
     setSelected(new Set())
     setCategory(null)
     setOverrides({})
     setCaptureTimes({})
+    setAlbumBucket(null)
+    setAlbumPhotos([])
+    if (cwd) setAlbumView('all')
   }, [cwd])
+
+  // 切换智能相册视图：收起当前桶并清空懒加载缩略图缓存（释放上一视图内存）
+  function switchAlbumView(view) {
+    setAlbumView(view)
+    setAlbumBucket(null)
+    setAlbumPhotos([])
+    setAlbumBuckets([])
+    albumThumbsRef.current.forEach(url => URL.revokeObjectURL(url))
+    albumThumbsRef.current.clear()
+  }
+
+  // 根层选了地点/相似时拉取分类桶 + 索引状态（建立中给出提示）
+  useEffect(() => {
+    if (cwd || albumView === 'all') return
+    let alive = true
+    setAlbumLoading(true)
+    const req = albumView === 'place' ? fsAlbumPlaces() : fsAlbumSimilar()
+    Promise.all([req, fsAlbumStatus().catch(() => null)])
+      .then(([buckets, st]) => {
+        if (!alive) return
+        setAlbumBuckets(buckets || [])
+        setAlbumIndexing(!!st?.indexing)
+      })
+      .catch(error => { if (alive) Toast.show(error.message) })
+      .finally(() => { if (alive) setAlbumLoading(false) })
+    return () => { alive = false }
+  }, [cwd, albumView])
+
+  // 钻入某个桶时拉取照片，映射成与目录条目同构的对象（path=rel），并补拍摄时间供预览详情用
+  useEffect(() => {
+    if (!albumBucket) return
+    let alive = true
+    exitSelect()
+    setAlbumLoading(true)
+    const req = albumBucket.type === 'place'
+      ? fsAlbumPhotosByPlace(albumBucket.key)
+      : fsAlbumPhotosByGroup(albumBucket.key)
+    req.then(photos => {
+      if (!alive) return
+      const mapped = (photos || []).map(p => ({
+        name: p.name, path: p.rel, dir: false, size: p.size, modified: p.modified,
+        kind: 'image', alias: p.alias, capture: p.capture, place: p.place, group: p.group,
+      }))
+      setAlbumPhotos(mapped)
+      setCaptureTimes(prev => {
+        const next = { ...prev }
+        mapped.forEach(p => { if (p.capture) next[p.path] = p.capture })
+        return next
+      })
+    }).catch(error => { if (alive) Toast.show(error.message) })
+      .finally(() => { if (alive) setAlbumLoading(false) })
+    return () => { alive = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [albumBucket, albumTick])
+
+  // 卸载时释放智能相册懒加载缩略图
+  useEffect(() => () => {
+    albumThumbsRef.current.forEach(url => URL.revokeObjectURL(url))
+    albumThumbsRef.current.clear()
+  }, [])
 
   // 宽屏判定：≥768px 用更多列，档位对应的列数查 TIER_COLS
   useEffect(() => {
@@ -808,7 +950,7 @@ export default function FilesPage() {
   }
 
   const chosenEntries = () => {
-    const byPath = new Map(entries.map(entry => [entry.path, entry]))
+    const byPath = new Map(activeEntries.map(entry => [entry.path, entry]))
     return [...selected].map(path => byPath.get(path)).filter(Boolean)
   }
 
@@ -834,6 +976,7 @@ export default function FilesPage() {
       setAliasEdit(null)
       Toast.show(value ? '别名已更新' : '别名已清除，恢复显示真实名称')
       loadList(cwdRef.current)
+      if (albumBucketRef.current) setAlbumTick(t => t + 1)
     } catch (error) {
       Toast.show(error.message)
     }
@@ -847,6 +990,7 @@ export default function FilesPage() {
       exitSelect()
       Toast.show(`已移动 ${list.length} 项`)
       loadList(cwdRef.current)
+      if (albumBucketRef.current) setAlbumTick(t => t + 1)
       loadStatus()
     } catch (error) {
       Toast.show(error.message)
@@ -864,6 +1008,7 @@ export default function FilesPage() {
       exitSelect()
       Toast.show('已移入回收站')
       loadList(cwdRef.current)
+      if (albumBucketRef.current) setAlbumTick(t => t + 1)
       loadStatus()
     } catch (error) {
       Toast.show(error.message)
@@ -886,6 +1031,7 @@ export default function FilesPage() {
       Toast.show(`「${item.name}」已恢复到原位置`)
       loadTrash()
       loadList(cwdRef.current)
+      if (albumBucketRef.current) setAlbumTick(t => t + 1)
       loadStatus()
     } catch (error) {
       Toast.show(error.message)
@@ -932,7 +1078,7 @@ export default function FilesPage() {
   }
 
   async function downloadSelected() {
-    const byPath = new Map(entries.map(entry => [entry.path, entry]))
+    const byPath = new Map(activeEntries.map(entry => [entry.path, entry]))
     const chosen = [...selected].map(path => byPath.get(path)).filter(Boolean)
     if (!chosen.length) return
     if (chosen.length === 1) { await download(chosen[0]); exitSelect(); return }
@@ -1008,6 +1154,19 @@ export default function FilesPage() {
       })}
     </div>
 
+    {/* 智能相册分类选择器：仅存储设备根层显示，切换 存储设备/地点/相似 */}
+    {!cwd && <div className="album-classify-bar" role="group" aria-label="智能分类">
+      <button className={albumView === 'all' ? 'active' : ''} onClick={() => switchAlbumView('all')}>
+        <FolderOutline className="classify-icon" /> 存储设备
+      </button>
+      <button className={albumView === 'place' ? 'active' : ''} onClick={() => switchAlbumView('place')}>
+        <GlobalOutline className="classify-icon" /> 地点
+      </button>
+      <button className={albumView === 'similar' ? 'active' : ''} onClick={() => switchAlbumView('similar')}>
+        <PictureOutline className="classify-icon" /> 相似
+      </button>
+    </div>}
+
     {cwd && <CategoryBar counts={counts} active={category} onPick={pickCategory} />}
 
     {creating && <div className="folder-create">
@@ -1021,12 +1180,12 @@ export default function FilesPage() {
       <ProgressBar percent={Math.round(progress.value * 100)} />
     </div>}
 
-    {loading && <div className="album-skeleton" style={{ '--cols': cols }} aria-hidden="true">
+    {(loading || albumLoading) && <div className="album-skeleton" style={{ '--cols': cols }} aria-hidden="true">
       {Array.from({ length: cols * 3 }).map((_, index) =>
         <span key={index} className="sk-tile" style={{ animationDelay: `${(index % cols) * 70}ms` }} />)}
     </div>}
 
-    {!loading && <div className="album-wall" style={{ '--cols': cols }}
+    {(cwd || albumView === 'all') && !loading && !albumLoading && <div className="album-wall" style={{ '--cols': cols }}
       onTouchStart={onWallTouchStart} onTouchMove={onWallTouchMove} onTouchEnd={onWallTouchEnd}
       onTouchCancel={() => { touchRef.current = null; pinchRef.current = null }}>
       {!category && folders.length > 0 && groups.length > 0 && <div className="folder-strip">
@@ -1057,8 +1216,55 @@ export default function FilesPage() {
       {category && entries.length > 0 && !groups.length && <div className="empty-tip">该分类下暂无内容，切换其它分类或返回全部查看</div>}
     </div>}
 
+    {/* 智能相册·分类桶网格（地点/相似）：封面 + 名称 + 数量，点击钻入 */}
+    {!cwd && albumView !== 'all' && !albumBucket && !albumLoading && <div className="bucket-wall">
+      {albumIndexing && <div className="album-indexing-tip">索引建立中，分类结果会逐步完善…</div>}
+      {albumBuckets.map(bucket => {
+        const label = albumView === 'place' ? bucket.place : `相似组 ${bucket.group}`
+        const key = albumView === 'place' ? bucket.place : bucket.group
+        return <BucketCard key={String(key)} coverRel={bucket.coverRel} label={label} count={bucket.count}
+          cache={albumThumbsRef.current} onOpen={() => setAlbumBucket({ type: albumView, key, label })} />
+      })}
+      {!albumBuckets.length && <div className="empty-tip">
+        {albumView === 'place' ? '暂无地点分类：照片需含 GPS 信息，且后台索引已建立' : '暂无相似分组：后台索引建立后自动聚合相似照片'}
+      </div>}
+    </div>}
+
+    {/* 智能相册·桶内照片墙：按拍摄日期分组，复用相册瓷砖的预览/长按/多选交互 */}
+    {!cwd && albumBucket && !albumLoading && <div className="album-wall album-drill" style={{ '--cols': cols }}
+      onTouchStart={onWallTouchStart} onTouchMove={onWallTouchMove} onTouchEnd={onWallTouchEnd}
+      onTouchCancel={() => { touchRef.current = null; pinchRef.current = null }}>
+      <div className="drill-head">
+        <Button size="mini" fill="none" onClick={() => { setAlbumBucket(null); setAlbumPhotos([]) }}>
+          <LeftOutline /> {albumView === 'place' ? '地点' : '相似'}
+        </Button>
+        <strong>{albumBucket.label}</strong>
+        <span className="drill-count">{albumPhotos.length} 项</span>
+        {!selecting && albumPhotos.length > 0 && <Button size="mini" fill="none" onClick={() => setSelecting(true)}>
+          <CheckOutline /> 多选
+        </Button>}
+      </div>
+      {albumGroups.map((group, index) => {
+        const label = dayLabel(group.day)
+        return <section className="album-group" key={group.day} style={{ '--gi': Math.min(index, 6) }}>
+          <header className="album-day">
+            <span className="day-title">{label.base}</span>
+            {label.tag && <em className="day-tag">{label.tag}</em>}
+            <span className="day-week">{label.week}</span>
+            <span className="day-count">{group.items.length} 项</span>
+          </header>
+          <div className="album-grid">
+            {group.items.map(entry => <AlbumDrillTile key={entry.path} entry={entry} cache={albumThumbsRef.current}
+              selecting={selecting} selected={selected.has(entry.path)}
+              onOpen={openEntry} onToggleSelect={toggleSelect} onLongPress={setActionTarget} />)}
+          </div>
+        </section>
+      })}
+      {!albumPhotos.length && <div className="empty-tip">该分类下暂无照片</div>}
+    </div>}
+
     {selecting && <div className="select-bar">
-      <span className="select-count">已选 {selected.size} 项{selected.size ? ` · ${formatSize(entries.filter(entry => selected.has(entry.path)).reduce((sum, entry) => sum + (entry.size || 0), 0))}` : ''}</span>
+      <span className="select-count">已选 {selected.size} 项{selected.size ? ` · ${formatSize(activeEntries.filter(entry => selected.has(entry.path)).reduce((sum, entry) => sum + (entry.size || 0), 0))}` : ''}</span>
       <Button size="small" color="primary" disabled={!selected.size} onClick={downloadSelected}><DownlandOutline /> 下载</Button>
       <Button size="small" disabled={!selected.size} onClick={() => setMoveRequest({ entries: withLivePairs(chosenEntries()) })}><ArrowsAltOutline /> 移动</Button>
       <Button size="small" color="danger" disabled={!selected.size} onClick={() => deleteEntries(chosenEntries())}><DeleteOutline /> 删除</Button>

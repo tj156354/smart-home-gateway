@@ -133,6 +133,13 @@ export const fsUploadUrl = (path, conflict) => withBase(`/api/fs/upload?path=${e
 // tier2 分类异步补判（360 XMP / 全景比例），list 返回后调用，失败时分类栏退化为 tier1 计数
 export const fsEnrich = path => api(`/api/fs/enrich?path=${encodeURIComponent(path || '')}`)
 
+// 相册分类（地点/相似分组）：索引由后端夜间作业建立，查询按当前用户可见性过滤
+export const fsAlbumPlaces = () => api('/api/fs/album/places')
+export const fsAlbumSimilar = () => api('/api/fs/album/similar')
+export const fsAlbumPhotosByPlace = place => api(`/api/fs/album/photos?place=${encodeURIComponent(place)}`)
+export const fsAlbumPhotosByGroup = group => api(`/api/fs/album/photos?group=${encodeURIComponent(group)}`)
+export const fsAlbumStatus = () => api('/api/fs/album/status')
+
 // 批量下载：选中文件列表换一次性打包票据，再取 zip 直连地址（供系统浏览器下载）
 export async function fsZipUrl(paths) {
   const { ticket } = await api('/api/fs/zip-ticket', json('POST', { paths }))

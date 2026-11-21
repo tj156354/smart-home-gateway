@@ -6,16 +6,21 @@ import com.smarthome.repository.UserRepository;
 import jakarta.annotation.PostConstruct;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
+import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReadParam;
 import javax.imageio.ImageReader;
+import javax.imageio.ImageWriteParam;
+import javax.imageio.ImageWriter;
 import javax.imageio.stream.ImageInputStream;
+import javax.imageio.stream.ImageOutputStream;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
@@ -44,6 +49,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 import java.util.zip.Deflater;
 import java.util.zip.ZipEntry;
@@ -63,6 +70,11 @@ public class FileBrowserService {
     private final Path root;
     private final boolean requireMount;
     private final UserRepository userRepository;
+    private final AlbumStore albumStore;
+    private final ApplicationEventPublisher events;
+    private final float jpegQuality;
+    private final long thumbCacheMax;
+    private final AtomicLong lastThumbEvict = new AtomicLong(0);
     private final Map<String, Ticket> tickets = new ConcurrentHashMap<>();
     private final Map<String, ZipTicket> zipTickets = new ConcurrentHashMap<>();
     /** tier2 探测缓存：key=path|size|modified，value=分类 key 或 ""（探测过未命中）；纯内存，重启后重探。 */
@@ -75,16 +87,28 @@ public class FileBrowserService {
     private final SecureRandom random = new SecureRandom();
 
     public FileBrowserService(String directory, boolean requireMount) {
-        this(directory, requireMount, null);
+        this(directory, requireMount, null, null, null, 0.85f, 2L * 1024 * 1024 * 1024);
+    }
+
+    public FileBrowserService(String directory, boolean requireMount, UserRepository userRepository) {
+        this(directory, requireMount, userRepository, null, null, 0.85f, 2L * 1024 * 1024 * 1024);
     }
 
     @Autowired
     public FileBrowserService(@Value("${file-browser.directory:./data/family-space}") String directory,
                               @Value("${file-browser.require-mount:false}") boolean requireMount,
-                              UserRepository userRepository) {
+                              UserRepository userRepository,
+                              AlbumStore albumStore,
+                              ApplicationEventPublisher events,
+                              @Value("${album.jpeg-quality:0.85}") float jpegQuality,
+                              @Value("${album.thumb-cache-max-bytes:2147483648}") long thumbCacheMax) {
         this.root = Paths.get(directory).toAbsolutePath().normalize();
         this.requireMount = requireMount;
         this.userRepository = userRepository;
+        this.albumStore = albumStore;
+        this.events = events;
+        this.jpegQuality = jpegQuality;
+        this.thumbCacheMax = thumbCacheMax;
     }
 
     @PostConstruct
@@ -271,9 +295,47 @@ public class FileBrowserService {
         return target;
     }
 
-    private String relOf(Path path) {
+    public String relOf(Path path) {
         String rel = root.relativize(path).toString().replace('\\', '/');
         return rel;
+    }
+
+    /** 相册索引：rel 所属盘符（第一层段名）；本地开发单目录无盘符时返回 ""。 */
+    public static String driveOf(String rel) {
+        List<String> parts = partsOf(rel);
+        return parts.isEmpty() ? "" : parts.get(0);
+    }
+
+    public String aliasOf(String rel) {
+        return aliases.get(rel);
+    }
+
+    /** 当前登录用户的可见性谓词（一次性捕获用户名集合，避免逐照片查库）；他人私有文件夹返回 false。 */
+    public Predicate<String> accessFilter() {
+        Set<String> names = usernameKeys();
+        String user = currentUsername();
+        return rel -> {
+            String owner = privateOwnerOf(rel, names);
+            return owner == null || owner.equalsIgnoreCase(user);
+        };
+    }
+
+    /** 在线盘符名集合；本地开发（requireMount=false）返回 null 表示不过滤。 */
+    public Set<String> onlineDriveNames() {
+        if (!requireMount) return null;
+        Set<String> names = new HashSet<>();
+        for (Path drive : aliveDriveMounts()) names.add(drive.getFileName().toString());
+        return names;
+    }
+
+    /** 索引器只遍历这些在线盘根，避开失效 FUSE 挂载点导致的挂死。 */
+    public List<Path> onlineDriveRoots() {
+        if (!requireMount) return Files.isDirectory(root) ? List.of(root) : List.of();
+        return aliveDriveMounts();
+    }
+
+    private void publish(AlbumChangeEvent event) {
+        if (events != null) events.publishEvent(event);
     }
 
     private String currentUsername() {
@@ -580,6 +642,7 @@ public class FileBrowserService {
             sourceRels.add(cleanRel);
         }
         List<Entry> moved = new ArrayList<>();
+        Map<String, String> moves = new HashMap<>();
         for (int i = 0; i < sources.size(); i++) {
             Path source = sources.get(i);
             Path dest = targetDir.resolve(source.getFileName().toString());
@@ -591,6 +654,7 @@ public class FileBrowserService {
             }
             remapAliases(sourceRels.get(i), relOf(dest));
             dropMediaCache(sourceRels.get(i));
+            moves.put(sourceRels.get(i), relOf(dest));
             boolean isDir = Files.isDirectory(dest);
             long size = 0;
             long modified = System.currentTimeMillis();
@@ -604,6 +668,7 @@ public class FileBrowserService {
             moved.add(new Entry(name, relOf(dest), isDir, size, modified,
                     isDir ? "dir" : kindOf(name), null, false, false, aliases.get(relOf(dest))));
         }
+        if (!moves.isEmpty()) publish(AlbumChangeEvent.move(moves));
         return moved;
     }
 
@@ -628,12 +693,15 @@ public class FileBrowserService {
     }
 
     private void dropMediaCache(String rel) {
+        String key = cacheKey(rel);
         try {
-            Files.deleteIfExists(thumbDir().resolve(cacheKey(rel) + ".png"));
-            Files.deleteIfExists(previewDir().resolve(cacheKey(rel) + ".jpg"));
+            Files.deleteIfExists(thumbDir().resolve(key + ".jpg"));
+            Files.deleteIfExists(thumbDir().resolve(key + ".png")); // 迁移期残留的旧 PNG 缩略图
+            Files.deleteIfExists(previewDir().resolve(key + ".jpg"));
         } catch (IOException ignored) {
             // 缓存清理失败不影响主操作
         }
+        if (albumStore != null) albumStore.removeThumb(key);
     }
 
     /** 同盘原子移动；跨盘（EXDEV）或不支持原子移动时退化为复制+删源。 */
@@ -695,6 +763,7 @@ public class FileBrowserService {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "移入回收站失败", ex);
         }
         dropMediaCache(rel);
+        publish(AlbumChangeEvent.delete(List.of(rel)));
     }
 
     private long treeSize(Path dir) throws IOException {
@@ -789,6 +858,7 @@ public class FileBrowserService {
         } catch (IOException ex) {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "恢复失败", ex);
         }
+        publish(AlbumChangeEvent.restore(List.of(meta.originalRel())));
     }
 
     /** 彻底删除单个回收站条目（不可恢复），顺带清理其原路径的别名映射。 */
@@ -857,6 +927,7 @@ public class FileBrowserService {
         String storedName = target.getFileName().toString();
         String kind = kindOf(storedName);
         if ("image".equals(kind)) splitMotionPhoto(dir, storedName, target, size, conflict);
+        publish(AlbumChangeEvent.upload(List.of(relOf(target))));
         return new Entry(storedName, relOf(target), false, size, System.currentTimeMillis(), kind,
                 MediaClassifier.tier1(storedName, kind, false, false), false, false, aliases.get(relOf(target)));
     }
@@ -1023,12 +1094,15 @@ public class FileBrowserService {
         return base + "_" + System.nanoTime() + ext;
     }
 
-    /** 网格缩略图（max 320px PNG），仅图片可用。GIF 回原始字节让浏览器原生播放动画（超限退回静态首帧）。 */
+    /** 网格缩略图（max 320px JPEG q85，约 34KB，较旧 PNG 省 ~78% 空间），仅图片可用。
+     *  GIF 回原始字节让浏览器原生播放动画（超限退回静态首帧）。生成后登记主机 LRU 并按上限淘汰。 */
     public Path thumbnail(String rel) throws IOException {
         requireAccess(rel, usernameKeys());
         Path gif = gifOriginal(rel, 8L * 1024 * 1024);
         if (gif != null) return gif;
-        return scaledImage(rel, 320, thumbDir(), "png");
+        Path thumb = scaledImage(rel, 320, thumbDir(), "jpg");
+        touchThumb(rel, thumb);
+        return thumb;
     }
 
     /** 照片低清预览（max 1280px JPEG），减少手机流量与解码压力。GIF 回原始字节播放动画（超限退回静态首帧）。 */
@@ -1037,6 +1111,27 @@ public class FileBrowserService {
         Path gif = gifOriginal(rel, 30L * 1024 * 1024);
         if (gif != null) return gif;
         return scaledImage(rel, 1280, previewDir(), "jpg");
+    }
+
+    /** 登记缩略图 LRU（key=cacheKey(rel)），并节流（≥60s 一次）按主机上限淘汰最久未访问的 .jpg。 */
+    private void touchThumb(String rel, Path thumb) {
+        if (albumStore == null || !albumStore.available()) return;
+        try {
+            albumStore.touchThumb(cacheKey(rel), rel, Files.size(thumb));
+        } catch (IOException ignored) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        long last = lastThumbEvict.get();
+        if (now - last > 60_000 && lastThumbEvict.compareAndSet(last, now)) {
+            for (String key : albumStore.evictThumbs(thumbCacheMax)) {
+                try {
+                    Files.deleteIfExists(thumbDir().resolve(key + ".jpg"));
+                } catch (IOException ignored) {
+                    // 淘汰失败不影响浏览，下次再试
+                }
+            }
+        }
     }
 
     /** GIF 动画须保留全部帧，故直接回原文件而非 scaledImage 的首帧；超过 maxBytes 则返回 null 走静态兜底，避免 readAllBytes 撑爆内存。 */
@@ -1064,28 +1159,40 @@ public class FileBrowserService {
                 && Files.getLastModifiedTime(cached).compareTo(Files.getLastModifiedTime(source)) >= 0) {
             return cached;
         }
+        BufferedImage scaled = decodeScaled(source, max);
+        if (scaled == null) {
+            throw new ResponseStatusException(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "图片无法解析");
+        }
+        try {
+            if (format.equals("png")) {
+                ImageIO.write(scaled, "png", cached.toFile());
+            } else {
+                writeJpeg(scaled, cached.toFile(), jpegQuality);
+            }
+        } finally {
+            scaled.flush();
+        }
+        return cached;
+    }
+
+    /** 解码并缩放到 max 边长（2 的幂次抽样避免整张大图解码占内存）；不可解析返回 null。
+     *  供缩略图/预览与夜间索引器（算 dHash）共用，索引器直接传 Path 不经鉴权热路径。 */
+    static BufferedImage decodeScaled(Path source, int max) throws IOException {
         try (ImageInputStream iis = ImageIO.createImageInputStream(source.toFile())) {
-            if (iis == null) {
-                throw new ResponseStatusException(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "图片无法解析");
-            }
+            if (iis == null) return null;
             Iterator<ImageReader> readers = ImageIO.getImageReaders(iis);
-            if (!readers.hasNext()) {
-                throw new ResponseStatusException(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "图片无法解析");
-            }
+            if (!readers.hasNext()) return null;
             ImageReader reader = readers.next();
             try {
                 reader.setInput(iis, true, true);
                 int srcW = reader.getWidth(0);
                 int srcH = reader.getHeight(0);
-                // 选择 2 的幂次抽样倍率，让解码出的图已接近目标尺寸，避免整张大图解码占用过多内存
                 int sub = 1;
                 while (sub * 2 <= 8 && Math.max(srcW, srcH) / (sub * 2) >= max) sub *= 2;
                 ImageReadParam param = reader.getDefaultReadParam();
                 if (sub > 1) param.setSourceSubsampling(sub, sub, 0, 0);
                 BufferedImage decoded = reader.read(0, param);
-                if (decoded == null) {
-                    throw new ResponseStatusException(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "图片无法解析");
-                }
+                if (decoded == null) return null;
                 double scale = Math.min(1.0, max / (double) Math.max(decoded.getWidth(), decoded.getHeight()));
                 int width = Math.max(1, (int) (decoded.getWidth() * scale));
                 int height = Math.max(1, (int) (decoded.getHeight() * scale));
@@ -1096,13 +1203,76 @@ public class FileBrowserService {
                 graphics.drawImage(decoded, 0, 0, width, height, null);
                 graphics.dispose();
                 decoded.flush();
-                ImageIO.write(scaled, format, cached.toFile());
-                scaled.flush();
+                return scaled;
             } finally {
                 reader.dispose();
             }
+        } catch (RuntimeException ex) {
+            return null;
         }
-        return cached;
+    }
+
+    /** 显式质量 JPEG 编码（ImageIO.write 默认质量不可控），q∈(0,1]。 */
+    private static void writeJpeg(BufferedImage image, java.io.File out, float quality) throws IOException {
+        Iterator<ImageWriter> writers = ImageIO.getImageWritersByFormatName("jpeg");
+        if (!writers.hasNext()) throw new IOException("无 JPEG 编码器");
+        ImageWriter writer = writers.next();
+        try (ImageOutputStream ios = ImageIO.createImageOutputStream(out)) {
+            writer.setOutput(ios);
+            ImageWriteParam param = writer.getDefaultWriteParam();
+            if (param.canWriteCompressed()) {
+                param.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
+                param.setCompressionQuality(Math.max(0.05f, Math.min(1f, quality)));
+            }
+            writer.write(null, new IIOImage(image, null, null), param);
+        } finally {
+            writer.dispose();
+        }
+    }
+
+    /** 存量 PNG 缩略图一次性批转为 JPEG（同名 cacheKey 换扩展名，保留原 mtime 维持缓存命中），
+     *  并登记 LRU（atime=原 mtime，避免新转的全部排在队尾）。由夜间索引器异步触发，不阻塞启动。
+     *  @return 成功转换张数。 */
+    public int convertLegacyThumbs() {
+        Path dir = thumbDir();
+        if (!Files.isDirectory(dir)) return 0;
+        int converted = 0;
+        List<Path> pngs;
+        try (Stream<Path> stream = Files.list(dir)) {
+            pngs = stream.filter(p -> p.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".png")).toList();
+        } catch (IOException ex) {
+            return 0;
+        }
+        for (Path png : pngs) {
+            String fileName = png.getFileName().toString();
+            String key = fileName.substring(0, fileName.length() - 4);
+            Path jpg = dir.resolve(key + ".jpg");
+            try {
+                long mtime = Files.getLastModifiedTime(png).toMillis();
+                BufferedImage img = ImageIO.read(png.toFile());
+                if (img == null) {
+                    Files.deleteIfExists(png);
+                    continue;
+                }
+                BufferedImage rgb = img;
+                if (img.getType() != BufferedImage.TYPE_INT_RGB) {
+                    rgb = new BufferedImage(img.getWidth(), img.getHeight(), BufferedImage.TYPE_INT_RGB);
+                    Graphics2D g = rgb.createGraphics();
+                    g.drawImage(img, 0, 0, null);
+                    g.dispose();
+                }
+                writeJpeg(rgb, jpg.toFile(), jpegQuality);
+                rgb.flush();
+                img.flush();
+                Files.setLastModifiedTime(jpg, java.nio.file.attribute.FileTime.fromMillis(mtime));
+                Files.deleteIfExists(png);
+                if (albumStore != null) albumStore.registerThumb(key, null, Files.size(jpg), mtime);
+                converted++;
+            } catch (IOException | RuntimeException ignored) {
+                // 单张损坏/占用跳过，保留原 PNG 下次再试
+            }
+        }
+        return converted;
     }
 
     public String contentType(String rel) {
@@ -1153,6 +1323,11 @@ public class FileBrowserService {
             String lower = name.toLowerCase(Locale.ROOT);
             return lower.equals("system volume information") || lower.startsWith("$recycle");
         }
+
+    /** 隐藏（点前缀）或 Windows 系统目录/文件：索引器与列举均跳过。 */
+    public static boolean isHiddenOrSystem(String name) {
+        return name.startsWith(".") || isSystemName(name);
+    }
     
     private static String extension(String name) {
         return extensionOf(name);

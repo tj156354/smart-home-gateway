@@ -177,7 +177,7 @@ class FileBrowserServiceTest {
     }
 
     @Test
-    void gifServesOriginalBytesForAnimationWhilePngStaysScaled() throws IOException {
+    void gifServesOriginalBytesForAnimationWhileImageThumbIsJpeg() throws IOException {
         FileBrowserService service = service();
         // GIF 须保留全部帧：thumbnail/preview 直接回原文件，浏览器 <img> 原生播放动画
         Files.writeString(tempDir.resolve("anim.gif"), "GIF89a-fake-frames");
@@ -188,14 +188,14 @@ class FileBrowserServiceTest {
         assertThat(service.contentTypeFor(gifThumb)).isEqualTo("image/gif");
         assertThat(service.contentTypeFor(gifPreview)).isEqualTo("image/gif");
 
-        // 普通 PNG 仍走缩放静态缓存，Content-Type 随缓存文件扩展名而非写死
+        // 普通图片缩略图统一缩放为 JPEG 缓存（较旧 PNG 省空间），Content-Type 随缓存扩展名
         BufferedImage img = new BufferedImage(40, 40, BufferedImage.TYPE_INT_RGB);
         ImageIO.write(img, "png", tempDir.resolve("pic.png").toFile());
         img.flush();
         Path pngThumb = service.thumbnail("pic.png");
         assertThat(pngThumb).isNotEqualTo(tempDir.resolve("pic.png"));
-        assertThat(pngThumb.getFileName().toString()).endsWith(".png");
-        assertThat(service.contentTypeFor(pngThumb)).isEqualTo("image/png");
+        assertThat(pngThumb.getFileName().toString()).endsWith(".jpg");
+        assertThat(service.contentTypeFor(pngThumb)).isEqualTo("image/jpeg");
     }
 
     @Test

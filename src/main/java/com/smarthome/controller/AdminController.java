@@ -5,6 +5,7 @@ import com.smarthome.model.*;
 import com.smarthome.repository.HaDeviceRepository;
 import com.smarthome.repository.HaEntityRepository;
 import com.smarthome.service.AuditService;
+import com.smarthome.service.AlbumIndexService;
 import com.smarthome.service.HaSyncService;
 import com.smarthome.service.HostMonitorService;
 import com.smarthome.service.PermissionService;
@@ -27,10 +28,11 @@ public class AdminController {
     private final AuditService audit;
     private final HaSyncService sync;
     private final HostMonitorService monitor;
+    private final AlbumIndexService album;
 
     public AdminController(UserAdminService userAdmin, PermissionService permissions,
                            HaEntityRepository entities, HaDeviceRepository devices, AuditService audit,
-                           HaSyncService sync, HostMonitorService monitor) {
+                           HaSyncService sync, HostMonitorService monitor, AlbumIndexService album) {
         this.userAdmin = userAdmin;
         this.permissions = permissions;
         this.entities = entities;
@@ -38,11 +40,26 @@ public class AdminController {
         this.audit = audit;
         this.sync = sync;
         this.monitor = monitor;
+        this.album = album;
     }
 
     @GetMapping("/host-status")
     public HostMonitorService.HostView hostStatus() {
         return monitor.snapshot();
+    }
+
+    /** 相册索引状态（库内照片数/地点数/相似组数/缩略图占用/上次索引时间）。 */
+    @GetMapping("/album/status")
+    public AlbumIndexService.AlbumStatus albumStatus() {
+        return album.status();
+    }
+
+    /** 手动触发相册全量重建索引（异步，夜间 cron 之外的即时补建）。 */
+    @PostMapping("/album/reindex")
+    public Map<String, String> albumReindex(Authentication actor) {
+        album.triggerReindex();
+        audit.record(actor.getName(), "ALBUM_REINDEX", null, null, true);
+        return Map.of("status", "scheduled");
     }
 
     @GetMapping("/users")

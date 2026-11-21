@@ -72,6 +72,21 @@ file-browser:
   directory: ${FILE_BROWSER_DIR:./data/family-space}
   require-mount: ${FILE_BROWSER_REQUIRE_MOUNT:false}
 
+# 相册智能分类（阶段1：地点 + 相似）。索引库与缩略图 LRU 元数据存主机盘 root/.album/album.db，
+# 不随外接盘拔插丢失；夜间一次增量扫描 + 重聚类，白天上传/移动/删除经事件挂钩即时更新。
+album:
+  enabled: ${ALBUM_ENABLED:true}
+  # 缩略图 JPEG 质量（0~1）：实测 q85 与 PNG 肉眼无差、体积约 1/6
+  jpeg-quality: ${ALBUM_JPEG_QUALITY:0.85}
+  # 主机缩略图缓存 LRU 上限（字节），超出按最久未访问淘汰，需要时按需重建；默认 2GB
+  thumb-cache-max-bytes: ${ALBUM_THUMB_CACHE_MAX:2147483648}
+  # 每日一次夜间增量扫描 + 相似重聚类（用户要求自动查询 1 天 1 次，不要太频繁）
+  index-cron: ${ALBUM_INDEX_CRON:0 0 2 * * *}
+  # 相似判定：dHash 汉明距离阈值，≤ 此值视为同一组（近似重复/连拍/同图不同压缩）
+  similar-threshold: ${ALBUM_SIMILAR_THRESHOLD:10}
+  # 离线逆地理最近城市最大半径（公里），超出归入「其他地点」，避免把远郊照片误标到遥远城市
+  geocode-max-km: ${ALBUM_GEOCODE_MAX_KM:150}
+
 backup:
   directory: ${BACKUP_DIRECTORY:./data/backups}
   retention: ${BACKUP_RETENTION:7}

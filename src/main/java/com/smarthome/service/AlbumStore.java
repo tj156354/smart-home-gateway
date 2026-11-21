@@ -1,0 +1,434 @@
+package com.smarthome.service;
+
+import jakarta.annotation.PreDestroy;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 相册主机侧 SQLite 索引库（root/.album/album.db，落在主机 SSD，不随外接盘拔插丢失）。
+ * 三张表：photo（地点/相似/拍摄时间索引）、thumb_cache（缩略图 LRU 元数据）、index_meta（断点/版本）。
+ * 单连接 + WAL + synchronized：夜间索引写与白天浏览读串行化，WAL 保证读不阻塞、崩溃可恢复。
+ * 原生库加载失败或 album.enabled=false 时 conn=null，全部方法降级为空操作，浏览/上传不受影响。
+ * 后续 Python ML 侧车（人脸/场景/证件）用内置 sqlite3 直接读写同一 photo 表，跨语言零桥接。
+ */
+@Service
+public class AlbumStore {
+
+    private static final Logger log = LoggerFactory.getLogger(AlbumStore.class);
+
+    private final Path dbFile;
+    private Connection conn;
+
+    @Autowired
+    public AlbumStore(@Value("${file-browser.directory:./data/family-space}") String directory,
+                      @Value("${album.enabled:true}") boolean enabled) {
+        this(enabled ? Paths.get(directory).toAbsolutePath().normalize().resolve(".album").resolve("album.db") : null);
+    }
+
+    AlbumStore(Path dbFile) {
+        this.dbFile = dbFile;
+        if (dbFile == null) return;
+        try {
+            Files.createDirectories(dbFile.getParent());
+            conn = DriverManager.getConnection("jdbc:sqlite:" + dbFile);
+            try (Statement st = conn.createStatement()) {
+                st.execute("PRAGMA journal_mode=WAL");
+                st.execute("PRAGMA synchronous=NORMAL");
+                st.execute("PRAGMA busy_timeout=5000");
+                st.execute("PRAGMA foreign_keys=ON");
+            }
+            initSchema();
+            log.info("相册索引库就绪：{}", dbFile);
+        } catch (SQLException | IOException | RuntimeException ex) {
+            conn = null;
+            log.warn("相册索引库初始化失败（地点/相似分类降级关闭，文件浏览不受影响）：{}", ex.getMessage());
+        }
+    }
+
+    private void initSchema() throws SQLException {
+        try (Statement st = conn.createStatement()) {
+            st.execute("""
+                    CREATE TABLE IF NOT EXISTS photo(
+                      rel TEXT PRIMARY KEY, drive TEXT NOT NULL, name TEXT NOT NULL,
+                      size INTEGER NOT NULL, mtime INTEGER NOT NULL, kind TEXT NOT NULL,
+                      phash INTEGER NOT NULL DEFAULT 0, lat REAL, lon REAL, place TEXT,
+                      capture INTEGER NOT NULL DEFAULT 0, similar_group INTEGER NOT NULL DEFAULT -1,
+                      status TEXT NOT NULL DEFAULT 'ok', indexed_at INTEGER NOT NULL)
+                    """);
+            st.execute("CREATE INDEX IF NOT EXISTS idx_photo_drive ON photo(drive)");
+            st.execute("CREATE INDEX IF NOT EXISTS idx_photo_status ON photo(status)");
+            st.execute("CREATE INDEX IF NOT EXISTS idx_photo_place ON photo(place)");
+            st.execute("CREATE INDEX IF NOT EXISTS idx_photo_group ON photo(similar_group)");
+            st.execute("""
+                    CREATE TABLE IF NOT EXISTS thumb_cache(
+                      key TEXT PRIMARY KEY, rel TEXT, bytes INTEGER NOT NULL, atime INTEGER NOT NULL)
+                    """);
+            st.execute("CREATE INDEX IF NOT EXISTS idx_thumb_atime ON thumb_cache(atime)");
+            st.execute("CREATE TABLE IF NOT EXISTS index_meta(k TEXT PRIMARY KEY, v TEXT)");
+        }
+    }
+
+    public boolean available() {
+        return conn != null;
+    }
+
+    public Path dbFile() {
+        return dbFile;
+    }
+
+    /** 索引照片行。lat/lon/place 可空（无 GPS）；similar_group=-1 表示未分组。 */
+    public record PhotoRow(String rel, String drive, String name, long size, long mtime, String kind,
+                           long phash, Double lat, Double lon, String place, long capture,
+                           int similarGroup, String status, long indexedAt) {}
+
+    public synchronized void upsertPhoto(PhotoRow r) {
+        if (conn == null) return;
+        String sql = """
+                INSERT INTO photo(rel,drive,name,size,mtime,kind,phash,lat,lon,place,capture,similar_group,status,indexed_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(rel) DO UPDATE SET
+                  drive=excluded.drive, name=excluded.name, size=excluded.size, mtime=excluded.mtime,
+                  kind=excluded.kind, phash=excluded.phash, lat=excluded.lat, lon=excluded.lon,
+                  place=excluded.place, capture=excluded.capture, status=excluded.status, indexed_at=excluded.indexed_at
+                """;
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, r.rel());
+            ps.setString(2, r.drive());
+            ps.setString(3, r.name());
+            ps.setLong(4, r.size());
+            ps.setLong(5, r.mtime());
+            ps.setString(6, r.kind());
+            ps.setLong(7, r.phash());
+            if (r.lat() == null) ps.setNull(8, java.sql.Types.REAL); else ps.setDouble(8, r.lat());
+            if (r.lon() == null) ps.setNull(9, java.sql.Types.REAL); else ps.setDouble(9, r.lon());
+            ps.setString(10, r.place());
+            ps.setLong(11, r.capture());
+            ps.setInt(12, r.similarGroup());
+            ps.setString(13, r.status());
+            ps.setLong(14, r.indexedAt());
+            ps.executeUpdate();
+        } catch (SQLException ex) {
+            log.warn("写入照片索引失败 {}：{}", r.rel(), ex.getMessage());
+        }
+    }
+
+    public synchronized PhotoRow getPhoto(String rel) {
+        if (conn == null) return null;
+        try (PreparedStatement ps = conn.prepareStatement("SELECT * FROM photo WHERE rel=?")) {
+            ps.setString(1, rel);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? readPhoto(rs) : null;
+            }
+        } catch (SQLException ex) {
+            return null;
+        }
+    }
+
+    public synchronized List<PhotoRow> allOkPhotos() {
+        return queryPhotos("SELECT * FROM photo WHERE status='ok'", null);
+    }
+
+    public synchronized List<PhotoRow> allPhotos() {
+        return queryPhotos("SELECT * FROM photo", null);
+    }
+
+    /** 在线盘上的有效照片；drives 为 null 表示不过滤（本地开发单目录）。 */
+    public synchronized List<PhotoRow> okPhotosOnDrives(Collection<String> drives) {
+        if (drives == null) return allOkPhotos();
+        if (drives.isEmpty()) return List.of();
+        StringBuilder sql = new StringBuilder("SELECT * FROM photo WHERE status='ok' AND drive IN (");
+        List<String> list = new ArrayList<>(drives);
+        for (int i = 0; i < list.size(); i++) sql.append(i == 0 ? "?" : ",?");
+        sql.append(")");
+        return queryPhotos(sql.toString(), list);
+    }
+
+    private List<PhotoRow> queryPhotos(String sql, List<String> args) {
+        List<PhotoRow> out = new ArrayList<>();
+        if (conn == null) return out;
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            if (args != null) for (int i = 0; i < args.size(); i++) ps.setString(i + 1, args.get(i));
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) out.add(readPhoto(rs));
+            }
+        } catch (SQLException ex) {
+            log.warn("查询照片索引失败：{}", ex.getMessage());
+        }
+        return out;
+    }
+
+    private static PhotoRow readPhoto(ResultSet rs) throws SQLException {
+        double lat = rs.getDouble("lat");
+        boolean latNull = rs.wasNull();
+        double lon = rs.getDouble("lon");
+        boolean lonNull = rs.wasNull();
+        return new PhotoRow(rs.getString("rel"), rs.getString("drive"), rs.getString("name"),
+                rs.getLong("size"), rs.getLong("mtime"), rs.getString("kind"), rs.getLong("phash"),
+                latNull ? null : lat, lonNull ? null : lon, rs.getString("place"), rs.getLong("capture"),
+                rs.getInt("similar_group"), rs.getString("status"), rs.getLong("indexed_at"));
+    }
+
+    public synchronized void deletePhoto(String rel) {
+        if (conn == null) return;
+        try (PreparedStatement ps = conn.prepareStatement("DELETE FROM photo WHERE rel=?")) {
+            ps.setString(1, rel);
+            ps.executeUpdate();
+        } catch (SQLException ignored) {
+        }
+    }
+
+    public synchronized void deletePhotos(Collection<String> rels) {
+        if (conn == null || rels.isEmpty()) return;
+        try (PreparedStatement ps = conn.prepareStatement("DELETE FROM photo WHERE rel=?")) {
+            for (String rel : rels) { ps.setString(1, rel); ps.addBatch(); }
+            ps.executeBatch();
+        } catch (SQLException ignored) {
+        }
+    }
+
+    /** 移动/改名：内容不变只换键，保留已算好的 phash/GPS/地点/分组，避免重算。 */
+    public synchronized void rekey(String oldRel, String newRel, String newName, String newDrive) {
+        if (conn == null) return;
+        try (PreparedStatement ps = conn.prepareStatement(
+                "UPDATE photo SET rel=?, name=?, drive=? WHERE rel=?")) {
+            ps.setString(1, newRel);
+            ps.setString(2, newName);
+            ps.setString(3, newDrive);
+            ps.setString(4, oldRel);
+            ps.executeUpdate();
+        } catch (SQLException ignored) {
+        }
+    }
+
+    /** 删除文件夹时连带其后代索引行（rel 本身或 rel/ 前缀）。 */
+    public synchronized void deletePrefix(String rel) {
+        if (conn == null) return;
+        try (PreparedStatement ps = conn.prepareStatement("DELETE FROM photo WHERE rel=? OR rel LIKE ? || '/%'")) {
+            ps.setString(1, rel);
+            ps.setString(2, rel);
+            ps.executeUpdate();
+        } catch (SQLException ignored) {
+        }
+    }
+
+    /** 移动文件夹：精确键改名 + 后代键按前缀整体迁移（保留 phash/GPS/分组），drive 统一改为新盘。 */
+    public synchronized void rekeyPrefix(String oldRel, String newRel, String newDrive) {
+        if (conn == null) return;
+        rekey(oldRel, newRel, lastSegment(newRel), newDrive);
+        try (PreparedStatement ps = conn.prepareStatement(
+                "UPDATE photo SET rel=? || substr(rel, ?), drive=? WHERE rel LIKE ? || '/%'")) {
+            ps.setString(1, newRel);
+            ps.setInt(2, oldRel.length() + 1);
+            ps.setString(3, newDrive);
+            ps.setString(4, oldRel);
+            ps.executeUpdate();
+        } catch (SQLException ignored) {
+        }
+    }
+
+    private static String lastSegment(String rel) {
+        int slash = rel.lastIndexOf('/');
+        return slash < 0 ? rel : rel.substring(slash + 1);
+    }
+
+    /** 缩略图 LRU 条目（key + 关联 rel，存量批转的 rel 为 null），供夜间孤儿清理。 */
+    public record ThumbEntry(String key, String rel) {}
+
+    public synchronized List<ThumbEntry> thumbEntries() {
+        List<ThumbEntry> out = new ArrayList<>();
+        if (conn == null) return out;
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT key,rel FROM thumb_cache")) {
+            while (rs.next()) out.add(new ThumbEntry(rs.getString(1), rs.getString(2)));
+        } catch (SQLException ignored) {
+        }
+        return out;
+    }
+
+    /** 夜间重聚类后批量回写相似组号（单事务）。 */
+    public synchronized void updateSimilarGroups(Map<String, Integer> relToGroup) {
+        if (conn == null || relToGroup.isEmpty()) return;
+        try (PreparedStatement ps = conn.prepareStatement("UPDATE photo SET similar_group=? WHERE rel=?")) {
+            conn.setAutoCommit(false);
+            for (Map.Entry<String, Integer> e : relToGroup.entrySet()) {
+                ps.setInt(1, e.getValue());
+                ps.setString(2, e.getKey());
+                ps.addBatch();
+            }
+            ps.executeBatch();
+            conn.commit();
+        } catch (SQLException ex) {
+            log.warn("回写相似分组失败：{}", ex.getMessage());
+            try { conn.rollback(); } catch (SQLException ignored) { }
+        } finally {
+            try { conn.setAutoCommit(true); } catch (SQLException ignored) { }
+        }
+    }
+
+    // ===== 缩略图 LRU =====
+
+    public synchronized void touchThumb(String key, String rel, long bytes) {
+        if (conn == null) return;
+        try (PreparedStatement ps = conn.prepareStatement("""
+                INSERT INTO thumb_cache(key,rel,bytes,atime) VALUES(?,?,?,?)
+                ON CONFLICT(key) DO UPDATE SET rel=excluded.rel, bytes=excluded.bytes, atime=excluded.atime
+                """)) {
+            ps.setString(1, key);
+            ps.setString(2, rel);
+            ps.setLong(3, bytes);
+            ps.setLong(4, System.currentTimeMillis());
+            ps.executeUpdate();
+        } catch (SQLException ignored) {
+        }
+    }
+
+    /** 存量 PNG→JPEG 批转时登记，保留原文件 mtime 作为 atime，避免新转的全部排在 LRU 队尾。 */
+    public synchronized void registerThumb(String key, String rel, long bytes, long atime) {
+        if (conn == null) return;
+        try (PreparedStatement ps = conn.prepareStatement("""
+                INSERT INTO thumb_cache(key,rel,bytes,atime) VALUES(?,?,?,?)
+                ON CONFLICT(key) DO UPDATE SET rel=excluded.rel, bytes=excluded.bytes, atime=excluded.atime
+                """)) {
+            ps.setString(1, key);
+            ps.setString(2, rel);
+            ps.setLong(3, bytes);
+            ps.setLong(4, atime);
+            ps.executeUpdate();
+        } catch (SQLException ignored) {
+        }
+    }
+
+    public synchronized java.util.Set<String> allThumbKeys() {
+        java.util.Set<String> keys = new java.util.HashSet<>();
+        if (conn == null) return keys;
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT key FROM thumb_cache")) {
+            while (rs.next()) keys.add(rs.getString(1));
+        } catch (SQLException ignored) {
+        }
+        return keys;
+    }
+
+    public synchronized void removeThumb(String key) {
+        if (conn == null) return;
+        try (PreparedStatement ps = conn.prepareStatement("DELETE FROM thumb_cache WHERE key=?")) {
+            ps.setString(1, key);
+            ps.executeUpdate();
+        } catch (SQLException ignored) {
+        }
+    }
+
+    public synchronized long thumbTotalBytes() {
+        if (conn == null) return 0;
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT COALESCE(SUM(bytes),0) FROM thumb_cache")) {
+            return rs.next() ? rs.getLong(1) : 0;
+        } catch (SQLException ex) {
+            return 0;
+        }
+    }
+
+    public synchronized int thumbCount() {
+        if (conn == null) return 0;
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM thumb_cache")) {
+            return rs.next() ? rs.getInt(1) : 0;
+        } catch (SQLException ex) {
+            return 0;
+        }
+    }
+
+    /** 淘汰最久未访问的缩略图直到总量≤上限，返回应删除文件的缓存键（调用方删 .jpg）。 */
+    public synchronized List<String> evictThumbs(long capBytes) {
+        List<String> evicted = new ArrayList<>();
+        if (conn == null) return evicted;
+        long total = thumbTotalBytes();
+        if (total <= capBytes) return evicted;
+        try (PreparedStatement sel = conn.prepareStatement(
+                "SELECT key,bytes FROM thumb_cache ORDER BY atime ASC LIMIT ?")) {
+            // 逐批取最旧条目，累计到低于上限为止
+            while (total > capBytes) {
+                sel.setInt(1, 200);
+                List<String> keys = new ArrayList<>();
+                long freed = 0;
+                try (ResultSet rs = sel.executeQuery()) {
+                    while (rs.next() && total - freed > capBytes) {
+                        keys.add(rs.getString("key"));
+                        freed += rs.getLong("bytes");
+                    }
+                }
+                if (keys.isEmpty()) break;
+                try (PreparedStatement del = conn.prepareStatement("DELETE FROM thumb_cache WHERE key=?")) {
+                    for (String k : keys) { del.setString(1, k); del.addBatch(); }
+                    del.executeBatch();
+                }
+                evicted.addAll(keys);
+                total -= freed;
+            }
+        } catch (SQLException ex) {
+            log.warn("缩略图 LRU 淘汰失败：{}", ex.getMessage());
+        }
+        return evicted;
+    }
+
+    // ===== 断点/版本元数据 =====
+
+    public synchronized String getMeta(String k) {
+        if (conn == null) return null;
+        try (PreparedStatement ps = conn.prepareStatement("SELECT v FROM index_meta WHERE k=?")) {
+            ps.setString(1, k);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getString(1) : null;
+            }
+        } catch (SQLException ex) {
+            return null;
+        }
+    }
+
+    public synchronized void setMeta(String k, String v) {
+        if (conn == null) return;
+        try (PreparedStatement ps = conn.prepareStatement(
+                "INSERT INTO index_meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v")) {
+            ps.setString(1, k);
+            ps.setString(2, v);
+            ps.executeUpdate();
+        } catch (SQLException ignored) {
+        }
+    }
+
+    public synchronized int photoCount() {
+        if (conn == null) return 0;
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM photo WHERE status='ok'")) {
+            return rs.next() ? rs.getInt(1) : 0;
+        } catch (SQLException ex) {
+            return 0;
+        }
+    }
+
+    @PreDestroy
+    public synchronized void close() {
+        if (conn != null) {
+            try { conn.close(); } catch (SQLException ignored) { }
+            conn = null;
+        }
+    }
+}

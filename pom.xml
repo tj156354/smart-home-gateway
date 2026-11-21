@@ -80,6 +80,14 @@
             <scope>runtime</scope>
         </dependency>
 
+        <!-- 相册索引库：主机侧嵌入式 SQLite（纯 C 原生库，无 AVX 依赖，J3160 可用；
+             后续 Python ML 侧车可用内置 sqlite3 直接读写同一库，跨语言零桥接） -->
+        <dependency>
+            <groupId>org.xerial</groupId>
+            <artifactId>sqlite-jdbc</artifactId>
+            <version>3.46.1.0</version>
+        </dependency>
+
         <!-- Eclipse Paho MQTT Client -->
         <dependency>
             <groupId>org.eclipse.paho</groupId>
