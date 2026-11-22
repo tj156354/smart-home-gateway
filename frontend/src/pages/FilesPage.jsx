@@ -332,6 +332,13 @@ export default function FilesPage() {
   const [videoRotate, setVideoRotate] = useState(0)
   const previewBodyRef = useRef(null)
   const previewVideoRef = useRef(null)
+  // 预览图片捏合缩放：transform 直写 img.style（手势期间零 re-render），
+  // zoomRef 为当前 {scale,tx,ty}，zoomGestRef 为手势基准，swipeBlockRef 屏蔽捏合后的误触右滑关闭
+  const previewImgRef = useRef(null)
+  const zoomRef = useRef({ scale: 1, tx: 0, ty: 0 })
+  const zoomGestRef = useRef(null)
+  const swipeBlockRef = useRef(false)
+  const lastTapRef = useRef(0)
   const [creating, setCreating] = useState(false)
   const [folderName, setFolderName] = useState('')
   const mediaInputRef = useRef(null)
@@ -381,6 +388,7 @@ export default function FilesPage() {
   const [albumLoading, setAlbumLoading] = useState(false)
   const [albumIndexing, setAlbumIndexing] = useState(false)
   const [albumTick, setAlbumTick] = useState(0) // 自增触发桶内照片重取（移动/删除/别名后刷新）
+  const albumSilentRef = useRef(false) // tick 刷新时置 true：桶内照片墙不卸载，保留滚动位置
   const albumThumbsRef = useRef(new Map()) // 懒加载缩略图缓存 rel→objectURL
   const albumBucketRef = useRef(null)
   albumBucketRef.current = albumBucket
@@ -450,16 +458,19 @@ export default function FilesPage() {
     try { setStatus(await api('/api/fs/status')) } catch (error) { Toast.show(error.message) }
   }, [])
 
-  const loadList = useCallback(async path => {
-    setLoading(true)
+  // silent=true 用于删除/移动/别名/恢复后的原位刷新：不置 loading（骨架屏不替换照片墙，
+  // 墙面 DOM 不卸载、滚动位置保留），且复用仍在列表中的缩略图，只回收已移除条目、补拉缺失项
+  const loadList = useCallback(async (path, { silent = false } = {}) => {
+    if (!silent) setLoading(true)
     try {
       const list = await api(`/api/fs/list?path=${encodeURIComponent(path)}`)
       setEntries(list)
-      // 清理上一目录缩略图，释放内存
-      Object.values(thumbsRef.current).forEach(URL.revokeObjectURL)
-      thumbsRef.current = {}
-      setThumbs({})
-      list.filter(item => item.kind === 'image').forEach(item => {
+      const alive = new Set(list.filter(item => item.kind === 'image').map(item => item.path))
+      Object.keys(thumbsRef.current).forEach(p => {
+        if (!alive.has(p)) { URL.revokeObjectURL(thumbsRef.current[p]); delete thumbsRef.current[p] }
+      })
+      setThumbs({ ...thumbsRef.current })
+      list.filter(item => item.kind === 'image' && !thumbsRef.current[item.path]).forEach(item => {
         apiBlob(fsThumbUrl(item.path))
           .then(blob => {
             const url = URL.createObjectURL(blob)
@@ -493,7 +504,7 @@ export default function FilesPage() {
       Toast.show(error.message)
       setEntries([])
     } finally {
-      setLoading(false)
+      if (!silent) setLoading(false)
     }
   }, [])
 
@@ -552,6 +563,11 @@ export default function FilesPage() {
     if (!goUp()) window.dispatchEvent(new Event('app-request-back'))
   }
   function onPreviewTouchEnd(event) {
+    // 捏合/放大平移期间不触发右滑关闭：多指未全抬不算滑动结束；捏合刚结束消费一次屏蔽；
+    // 放大态单指拖动是平移画面，同样放行不得关闭预览
+    if (event.touches.length > 0) return
+    if (swipeBlockRef.current) { swipeBlockRef.current = false; return }
+    if (zoomRef.current.scale > 1) return
     if (swipeRight(event)) closePreview()
   }
 
@@ -612,12 +628,15 @@ export default function FilesPage() {
     return () => { alive = false }
   }, [cwd, albumView])
 
-  // 钻入某个桶时拉取照片，映射成与目录条目同构的对象（path=rel），并补拍摄时间供预览详情用
+  // 钻入某个桶时拉取照片，映射成与目录条目同构的对象（path=rel），并补拍摄时间供预览详情用；
+  // 操作后的 tick 刷新走静默模式（不置 albumLoading），照片墙不卸载、滚动位置保留
   useEffect(() => {
     if (!albumBucket) return
     let alive = true
+    const silent = albumSilentRef.current
+    albumSilentRef.current = false
     exitSelect()
-    setAlbumLoading(true)
+    if (!silent) setAlbumLoading(true)
     const req = albumBucket.type === 'place'
       ? fsAlbumPhotosByPlace(albumBucket.key)
       : fsAlbumPhotosByGroup(albumBucket.key)
@@ -634,7 +653,7 @@ export default function FilesPage() {
         return next
       })
     }).catch(error => { if (alive) Toast.show(error.message) })
-      .finally(() => { if (alive) setAlbumLoading(false) })
+      .finally(() => { if (alive && !silent) setAlbumLoading(false) })
     return () => { alive = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [albumBucket, albumTick])
@@ -840,6 +859,157 @@ export default function FilesPage() {
     setLivePlaying(false)
   }
 
+  // ===== 预览图片捏合缩放（1–5×）=====
+  // 双指捏合以指心中点为锚缩放，放大后单指平移，双击在 1×↔2.5× 间切换；
+  // transform 直写 img.style 避免每帧 re-render；.live-preview 的 touch-action:none
+  // 已接管原生滚动/页面缩放，故无需 preventDefault（React 根监听为 passive 也拦不住）。
+  function applyZoom(animate) {
+    const img = previewImgRef.current
+    if (!img) return
+    const z = zoomRef.current
+    img.style.transition = animate ? 'transform .22s ease' : ''
+    img.style.transform = z.scale <= 1 ? '' : `translate(${z.tx}px, ${z.ty}px) scale(${z.scale})`
+  }
+  // 平移边界：放大溢出量的一半，保证画面边缘最多拉到视口边缘，不会把图拖飞
+  function clampZoom() {
+    const img = previewImgRef.current
+    if (!img) return
+    const z = zoomRef.current
+    const box = img.parentElement.getBoundingClientRect()
+    const maxX = Math.max(0, (img.offsetWidth * z.scale - box.width) / 2)
+    const maxY = Math.max(0, (img.offsetHeight * z.scale - box.height) / 2)
+    z.tx = Math.min(maxX, Math.max(-maxX, z.tx))
+    z.ty = Math.min(maxY, Math.max(-maxY, z.ty))
+  }
+  function zoomAnchor(cx, cy, next) {
+    const img = previewImgRef.current
+    if (!img) return
+    const z = zoomRef.current
+    const box = img.parentElement.getBoundingClientRect()
+    const mx = cx - (box.left + box.width / 2)
+    const my = cy - (box.top + box.height / 2)
+    const r = next / z.scale
+    z.tx = z.tx * r + mx * (1 - r)
+    z.ty = z.ty * r + my * (1 - r)
+    z.scale = next
+    clampZoom()
+  }
+  function toggleZoomAt(cx, cy) {
+    const z = zoomRef.current
+    if (z.scale > 1) { z.scale = 1; z.tx = 0; z.ty = 0; clampZoom() }
+    else zoomAnchor(cx, cy, 2.5)
+    applyZoom(true)
+  }
+  function onZoomTouchStart(event) {
+    const z = zoomRef.current
+    if (event.touches.length === 2) {
+      // 双指按下：取消实况按住播放，记录捏合基准（当前间距/缩放/位移）
+      stopLivePlayback()
+      const a = event.touches[0], b = event.touches[1]
+      zoomGestRef.current = {
+        mode: 'pinch', pinched: true, time: Date.now(),
+        dist: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY),
+        scale: z.scale, tx: z.tx, ty: z.ty,
+      }
+      return
+    }
+    const t = event.touches[0]
+    if (z.scale > 1) {
+      zoomGestRef.current = { mode: 'pan', x: t.clientX, y: t.clientY, tx: z.tx, ty: z.ty, time: Date.now(), pinched: false }
+      return
+    }
+    // 未放大：单指按下延续实况照片「按住播放」，快速轻点两下切换放大
+    zoomGestRef.current = { mode: 'tap', x: t.clientX, y: t.clientY, time: Date.now(), pinched: false }
+    if (preview?.liveEntry) startLivePlayback()
+  }
+  function onZoomTouchMove(event) {
+    const g = zoomGestRef.current
+    if (!g) return
+    const z = zoomRef.current
+    if (g.mode === 'pinch' && event.touches.length === 2) {
+      const a = event.touches[0], b = event.touches[1]
+      const dist = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)
+      if (!g.dist) return
+      const next = Math.min(5, Math.max(1, g.scale * dist / g.dist))
+      const img = previewImgRef.current
+      if (!img) return
+      const box = img.parentElement.getBoundingClientRect()
+      const mx = (a.clientX + b.clientX) / 2 - (box.left + box.width / 2)
+      const my = (a.clientY + b.clientY) / 2 - (box.top + box.height / 2)
+      const r = next / g.scale
+      z.scale = next
+      z.tx = g.tx * r + mx * (1 - r)
+      z.ty = g.ty * r + my * (1 - r)
+      clampZoom()
+      applyZoom(false)
+    } else if (g.mode === 'pan' && event.touches.length === 1) {
+      const t = event.touches[0]
+      z.tx = g.tx + (t.clientX - g.x)
+      z.ty = g.ty + (t.clientY - g.y)
+      clampZoom()
+      applyZoom(false)
+    }
+  }
+  function onZoomTouchEnd(event) {
+    const g = zoomGestRef.current
+    const z = zoomRef.current
+    if (!g) { if (preview?.liveEntry) stopLivePlayback(); return }
+    if (g.mode === 'pinch') {
+      if (event.touches.length === 1) {
+        // 一指先抬起：余指转为平移基准，本次手势仍屏蔽右滑关闭
+        const t = event.touches[0]
+        zoomGestRef.current = { mode: 'pan', x: t.clientX, y: t.clientY, tx: z.tx, ty: z.ty, time: Date.now(), pinched: true }
+        return
+      }
+      zoomGestRef.current = null
+      swipeBlockRef.current = true
+      if (z.scale < 1.05) { z.scale = 1; z.tx = 0; z.ty = 0 }
+      clampZoom()
+      applyZoom(true)
+      return
+    }
+    if (g.mode === 'pan') {
+      if (event.touches.length > 0) return
+      zoomGestRef.current = null
+      if (g.pinched) swipeBlockRef.current = true
+      detectDoubleTap(event, g)
+      clampZoom()
+      applyZoom(true)
+      return
+    }
+    // tap：实况松手停播；轻点两下切换缩放（放大态的轻点走 pan 分支同样识别）
+    zoomGestRef.current = null
+    if (preview?.liveEntry) stopLivePlayback()
+    if (event.touches.length > 0) return
+    detectDoubleTap(event, g)
+  }
+  function detectDoubleTap(event, g) {
+    const t = event.changedTouches[0]
+    if (!t || Date.now() - g.time >= 300) return
+    if (Math.hypot(t.clientX - g.x, t.clientY - g.y) >= 12) return
+    const now = Date.now()
+    if (now - lastTapRef.current < 320) { lastTapRef.current = 0; toggleZoomAt(t.clientX, t.clientY) }
+    else lastTapRef.current = now
+  }
+  function onZoomTouchCancel() {
+    zoomGestRef.current = null
+    if (preview?.liveEntry) stopLivePlayback()
+    const z = zoomRef.current
+    if (z.scale < 1.05) { z.scale = 1; z.tx = 0; z.ty = 0 }
+    clampZoom()
+    applyZoom(true)
+  }
+  // 换图/关预览时复位缩放（React 复用同一 img 元素，直写的 transform 不会自动清除）
+  useEffect(() => {
+    zoomRef.current = { scale: 1, tx: 0, ty: 0 }
+    zoomGestRef.current = null
+    swipeBlockRef.current = false
+    lastTapRef.current = 0
+    const img = previewImgRef.current
+    if (img) { img.style.transform = ''; img.style.transition = '' }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [preview?.url])
+
   async function openEntry(entry) {
     if (entry.dir) { navigateTo(entry.path); return }
     try {
@@ -975,8 +1145,8 @@ export default function FilesPage() {
       await fsAlias(aliasEdit.path, value || null)
       setAliasEdit(null)
       Toast.show(value ? '别名已更新' : '别名已清除，恢复显示真实名称')
-      loadList(cwdRef.current)
-      if (albumBucketRef.current) setAlbumTick(t => t + 1)
+      loadList(cwdRef.current, { silent: true })
+      if (albumBucketRef.current) { albumSilentRef.current = true; setAlbumTick(t => t + 1) }
     } catch (error) {
       Toast.show(error.message)
     }
@@ -989,8 +1159,8 @@ export default function FilesPage() {
       setMoveRequest(null)
       exitSelect()
       Toast.show(`已移动 ${list.length} 项`)
-      loadList(cwdRef.current)
-      if (albumBucketRef.current) setAlbumTick(t => t + 1)
+      loadList(cwdRef.current, { silent: true })
+      if (albumBucketRef.current) { albumSilentRef.current = true; setAlbumTick(t => t + 1) }
       loadStatus()
     } catch (error) {
       Toast.show(error.message)
@@ -1007,8 +1177,8 @@ export default function FilesPage() {
       await fsDelete(withLive.map(entry => entry.path))
       exitSelect()
       Toast.show('已移入回收站')
-      loadList(cwdRef.current)
-      if (albumBucketRef.current) setAlbumTick(t => t + 1)
+      loadList(cwdRef.current, { silent: true })
+      if (albumBucketRef.current) { albumSilentRef.current = true; setAlbumTick(t => t + 1) }
       loadStatus()
     } catch (error) {
       Toast.show(error.message)
@@ -1030,8 +1200,8 @@ export default function FilesPage() {
       await fsTrashRestore(item.id)
       Toast.show(`「${item.name}」已恢复到原位置`)
       loadTrash()
-      loadList(cwdRef.current)
-      if (albumBucketRef.current) setAlbumTick(t => t + 1)
+      loadList(cwdRef.current, { silent: true })
+      if (albumBucketRef.current) { albumSilentRef.current = true; setAlbumTick(t => t + 1) }
       loadStatus()
     } catch (error) {
       Toast.show(error.message)
@@ -1284,13 +1454,12 @@ export default function FilesPage() {
       </div>
       <div className="preview-body" ref={previewBodyRef}>
         {preview?.kind === 'image' && <div className="live-preview"
-          onTouchStart={preview.liveEntry ? startLivePlayback : undefined}
-          onTouchEnd={preview.liveEntry ? stopLivePlayback : undefined}
-          onTouchCancel={preview.liveEntry ? stopLivePlayback : undefined}
+          onTouchStart={onZoomTouchStart} onTouchMove={onZoomTouchMove}
+          onTouchEnd={onZoomTouchEnd} onTouchCancel={onZoomTouchCancel}
           onMouseDown={preview.liveEntry ? startLivePlayback : undefined}
           onMouseUp={preview.liveEntry ? stopLivePlayback : undefined}
           onMouseLeave={preview.liveEntry ? stopLivePlayback : undefined}>
-          <img src={preview.url} alt={preview.entry.name} style={livePlaying ? { visibility: 'hidden' } : undefined} />
+          <img ref={previewImgRef} src={preview.url} alt={preview.entry.name} style={livePlaying ? { visibility: 'hidden' } : undefined} />
           {/* 按住属用户手势，不受自动播放静音限制，勿改回 muted */}
           {preview.liveEntry && <video ref={liveVideoRef} src={preview.liveUrl || undefined}
             className="live-video" loop playsInline preload="none"
