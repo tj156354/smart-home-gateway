@@ -232,7 +232,8 @@ public class AlbumIndexService {
             // 解码失败（HEIC/损坏）指纹记 0，不参与相似分组
         }
         store.upsertPhoto(new PhotoRow(rel, drive, path.getFileName().toString(), size, mtime, "image",
-                phash, lat, lon, place, capture, -1, "ok", System.currentTimeMillis()));
+                phash, lat, lon, place, capture, -1, "ok", System.currentTimeMillis()),
+                place == null ? null : "gps");
     }
 
     private void regroupSimilar() {
@@ -347,6 +348,58 @@ public class AlbumIndexService {
     public AlbumStatus status() {
         return new AlbumStatus(store.available(), store.photoCount(), places().size(), similarGroups().size(),
                 store.thumbTotalBytes(), store.thumbCount(), store.getMeta("last_run"), running.get());
+    }
+
+    // ===== 地点运营：无地点照片按目录归集 + 人工批量打标 =====
+
+    public record DirBucket(String dir, int count, String coverRel, long latest) {}
+
+    /**
+     * 把「其他地点」按所属目录归集，供人工一次性给整组照片指定地点。
+     * 目录取 rel 的父路径；count 为可见且无地点的照片数；latest 为该组最新拍摄/修改时间。
+     */
+    public List<DirBucket> unplacedByDir() {
+        Map<String, List<PhotoRow>> byDir = new LinkedHashMap<>();
+        for (PhotoRow row : visiblePhotos()) {
+            if (row.place() != null) continue;
+            String rel = row.rel();
+            int slash = rel.lastIndexOf('/');
+            String dir = slash < 0 ? "" : rel.substring(0, slash);
+            byDir.computeIfAbsent(dir, k -> new ArrayList<>()).add(row);
+        }
+        List<DirBucket> out = new ArrayList<>(byDir.size());
+        for (Map.Entry<String, List<PhotoRow>> e : byDir.entrySet()) {
+            List<PhotoRow> rows = e.getValue();
+            long latest = 0;
+            for (PhotoRow r : rows) {
+                long t = r.capture() > 0 ? r.capture() : r.mtime();
+                if (t > latest) latest = t;
+            }
+            out.add(new DirBucket(e.getKey(), rows.size(), cover(rows).rel(), latest));
+        }
+        out.sort(Comparator.comparingInt(DirBucket::count).reversed());
+        return out;
+    }
+
+    /**
+     * 人工批量指定地点（source=manual）。之后重索引不会覆盖该地点。
+     * @return 实际更新的照片数
+     */
+    public int assignPlace(List<String> rels, String place) {
+        if (place == null || place.isBlank() || rels == null || rels.isEmpty()) return 0;
+        return store.assignPlace(rels, place.trim(), "manual");
+    }
+
+    /** 某目录下所有无地点照片的 rel（供前端「整组归置」直接调用）。 */
+    public List<String> unplacedRelsInDir(String dir) {
+        String prefix = dir == null ? "" : dir;
+        List<String> out = new ArrayList<>();
+        for (PhotoRow row : visiblePhotos()) {
+            if (row.place() != null) continue;
+            String rel = row.rel();
+            if (prefix.isEmpty() || rel.equals(prefix) || rel.startsWith(prefix + "/")) out.add(rel);
+        }
+        return out;
     }
 
     @PreDestroy

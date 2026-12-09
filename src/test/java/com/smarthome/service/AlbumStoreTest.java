@@ -7,6 +7,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.Statement;
 import java.util.List;
 import java.util.Map;
 
@@ -144,5 +147,58 @@ class AlbumStoreTest {
         assertThat(disabled.photoCount()).isZero();
         assertThat(disabled.evictThumbs(0)).isEmpty();
         disabled.close();
+    }
+
+    // ===== 地点运营：manual 来源不被重索引覆盖 =====
+
+    @Test
+    void manualPlaceSurvivesReindex() {
+        store.upsertPhoto(row("盘/a.jpg", "盘", 1, 1, 1L, null, -1));
+        assertThat(store.assignPlace(List.of("盘/a.jpg"), "西安市", "manual")).isEqualTo(1);
+        // 夜间重索引：文件大小/时间变了，仍无 GPS，不应冲掉手工地点
+        store.upsertPhoto(row("盘/a.jpg", "盘", 2, 2, 2L, null, -1));
+        assertThat(store.getPhoto("盘/a.jpg").place()).isEqualTo("西安市");
+    }
+
+    @Test
+    void unplacedRelsListsOnlyPhotosWithoutPlace() {
+        store.upsertPhoto(row("盘/a.jpg", "盘", 1, 1, 1L, null, -1));
+        store.upsertPhoto(row("盘/b.jpg", "盘", 1, 1, 1L, "北京市", -1));
+        assertThat(store.unplacedRels()).containsExactly("盘/a.jpg");
+    }
+
+    @Test
+    void assignPlaceCountsUpdatedRows() {
+        store.upsertPhoto(row("盘/a.jpg", "盘", 1, 1, 1L, null, -1));
+        store.upsertPhoto(row("盘/b.jpg", "盘", 1, 1, 1L, null, -1));
+        assertThat(store.assignPlace(List.of("盘/a.jpg", "盘/b.jpg", "盘/不存在.jpg"), "咸阳市", "manual"))
+                .isEqualTo(2);
+        assertThat(store.getPhoto("盘/b.jpg").place()).isEqualTo("咸阳市");
+    }
+
+    @Test
+    void migratesLegacyDatabaseMissingPlaceSource() throws Exception {
+        Path db = temp.resolve("legacy.db");
+        try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + db);
+             Statement st = c.createStatement()) {
+            st.execute("""
+                    CREATE TABLE photo(
+                      rel TEXT PRIMARY KEY, drive TEXT NOT NULL, name TEXT NOT NULL,
+                      size INTEGER NOT NULL, mtime INTEGER NOT NULL, kind TEXT NOT NULL,
+                      phash INTEGER NOT NULL DEFAULT 0, lat REAL, lon REAL, place TEXT,
+                      capture INTEGER NOT NULL DEFAULT 0, similar_group INTEGER NOT NULL DEFAULT -1,
+                      status TEXT NOT NULL DEFAULT 'ok', indexed_at INTEGER NOT NULL)
+                    """);
+        }
+        AlbumStore legacy = new AlbumStore(db);
+        try {
+            assertThat(legacy.available()).isTrue();
+            legacy.upsertPhoto(row("盘/a.jpg", "盘", 1, 1, 1L, "北京市", -1));
+            assertThat(legacy.getPhoto("盘/a.jpg").place()).isEqualTo("北京市");
+            assertThat(legacy.assignPlace(List.of("盘/a.jpg"), "兰州市", "manual")).isEqualTo(1);
+            assertThat(legacy.getPhoto("盘/a.jpg").place()).isEqualTo("兰州市");
+        } finally {
+            legacy.close();
+        }
     }
 }

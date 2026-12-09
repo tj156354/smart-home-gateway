@@ -70,9 +70,12 @@ public class AlbumStore {
                       rel TEXT PRIMARY KEY, drive TEXT NOT NULL, name TEXT NOT NULL,
                       size INTEGER NOT NULL, mtime INTEGER NOT NULL, kind TEXT NOT NULL,
                       phash INTEGER NOT NULL DEFAULT 0, lat REAL, lon REAL, place TEXT,
+                      place_source TEXT,
                       capture INTEGER NOT NULL DEFAULT 0, similar_group INTEGER NOT NULL DEFAULT -1,
                       status TEXT NOT NULL DEFAULT 'ok', indexed_at INTEGER NOT NULL)
                     """);
+            // 老库升级：place_source 记录地点来源（gps/manual），手工地点不被重索引覆盖
+            ensureColumn("photo", "place_source", "TEXT");
             st.execute("CREATE INDEX IF NOT EXISTS idx_photo_drive ON photo(drive)");
             st.execute("CREATE INDEX IF NOT EXISTS idx_photo_status ON photo(status)");
             st.execute("CREATE INDEX IF NOT EXISTS idx_photo_place ON photo(place)");
@@ -83,6 +86,20 @@ public class AlbumStore {
                     """);
             st.execute("CREATE INDEX IF NOT EXISTS idx_thumb_atime ON thumb_cache(atime)");
             st.execute("CREATE TABLE IF NOT EXISTS index_meta(k TEXT PRIMARY KEY, v TEXT)");
+        }
+    }
+
+    /** 幂等补列：老库缺列时 ALTER 添加，新库已是 CREATE 定义的一部分，直接命中返回。 */
+    private void ensureColumn(String table, String column, String type) throws SQLException {
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("PRAGMA table_info(" + table + ")")) {
+            while (rs.next()) {
+                if (column.equalsIgnoreCase(rs.getString("name"))) return;
+            }
+        }
+        try (Statement st = conn.createStatement()) {
+            st.execute("ALTER TABLE " + table + " ADD COLUMN " + column + " " + type);
+            log.info("相册索引库补列：{}.{}", table, column);
         }
     }
 
@@ -100,14 +117,25 @@ public class AlbumStore {
                            int similarGroup, String status, long indexedAt) {}
 
     public synchronized void upsertPhoto(PhotoRow r) {
+        upsertPhoto(r, r.place() == null ? null : "gps");
+    }
+
+    /**
+     * 索引照片行并标注地点来源（gps / manual）。
+     * 已手工指定地点（place_source='manual'）的行，重索引时不覆盖 place 与 place_source，
+     * 否则整库重建会把手动纠正的地点冲回「其他地点」。
+     */
+    public synchronized void upsertPhoto(PhotoRow r, String placeSource) {
         if (conn == null) return;
         String sql = """
-                INSERT INTO photo(rel,drive,name,size,mtime,kind,phash,lat,lon,place,capture,similar_group,status,indexed_at)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                INSERT INTO photo(rel,drive,name,size,mtime,kind,phash,lat,lon,place,place_source,capture,similar_group,status,indexed_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(rel) DO UPDATE SET
                   drive=excluded.drive, name=excluded.name, size=excluded.size, mtime=excluded.mtime,
                   kind=excluded.kind, phash=excluded.phash, lat=excluded.lat, lon=excluded.lon,
-                  place=excluded.place, capture=excluded.capture, status=excluded.status, indexed_at=excluded.indexed_at
+                  place=CASE WHEN photo.place_source='manual' THEN photo.place ELSE excluded.place END,
+                  place_source=CASE WHEN photo.place_source='manual' THEN photo.place_source ELSE excluded.place_source END,
+                  capture=excluded.capture, status=excluded.status, indexed_at=excluded.indexed_at
                 """;
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, r.rel());
@@ -120,10 +148,11 @@ public class AlbumStore {
             if (r.lat() == null) ps.setNull(8, java.sql.Types.REAL); else ps.setDouble(8, r.lat());
             if (r.lon() == null) ps.setNull(9, java.sql.Types.REAL); else ps.setDouble(9, r.lon());
             ps.setString(10, r.place());
-            ps.setLong(11, r.capture());
-            ps.setInt(12, r.similarGroup());
-            ps.setString(13, r.status());
-            ps.setLong(14, r.indexedAt());
+            ps.setString(11, placeSource);
+            ps.setLong(12, r.capture());
+            ps.setInt(13, r.similarGroup());
+            ps.setString(14, r.status());
+            ps.setLong(15, r.indexedAt());
             ps.executeUpdate();
         } catch (SQLException ex) {
             log.warn("写入照片索引失败 {}：{}", r.rel(), ex.getMessage());
@@ -278,6 +307,52 @@ public class AlbumStore {
         } catch (SQLException ex) {
             log.warn("回写相似分组失败：{}", ex.getMessage());
             try { conn.rollback(); } catch (SQLException ignored) { }
+        } finally {
+            try { conn.setAutoCommit(true); } catch (SQLException ignored) { }
+        }
+    }
+
+    // ===== 地点来源与人工归置 =====
+
+    /** 无地点的有效照片 rel 列表（用于按目录归集与人工打标）。 */
+    public synchronized List<String> unplacedRels() {
+        List<String> out = new ArrayList<>();
+        if (conn == null) return out;
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT rel FROM photo WHERE status='ok' AND place IS NULL")) {
+            while (rs.next()) out.add(rs.getString(1));
+        } catch (SQLException ex) {
+            log.warn("查询无地点照片失败：{}", ex.getMessage());
+        }
+        return out;
+    }
+
+    /**
+     * 批量指定地点（source=manual）。单事务提交，任一失败整体回滚。
+     * @return 实际更新的行数
+     */
+    public synchronized int assignPlace(Collection<String> rels, String place, String source) {
+        if (conn == null || rels == null || rels.isEmpty()) return 0;
+        try (PreparedStatement ps = conn.prepareStatement(
+                "UPDATE photo SET place=?, place_source=? WHERE rel=?")) {
+            conn.setAutoCommit(false);
+            for (String rel : rels) {
+                ps.setString(1, place);
+                ps.setString(2, source);
+                ps.setString(3, rel);
+                ps.addBatch();
+            }
+            int[] counts = ps.executeBatch();
+            conn.commit();
+            int updated = 0;
+            for (int c : counts) {
+                if (c > 0 || c == Statement.SUCCESS_NO_INFO) updated++;
+            }
+            return updated;
+        } catch (SQLException ex) {
+            log.warn("批量设置地点失败：{}", ex.getMessage());
+            try { conn.rollback(); } catch (SQLException ignored) { }
+            return 0;
         } finally {
             try { conn.setAutoCommit(true); } catch (SQLException ignored) { }
         }

@@ -2,6 +2,8 @@ package com.smarthome.controller;
 
 import com.smarthome.service.AlbumIndexService;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -9,6 +11,7 @@ import org.springframework.web.server.ResponseStatusException;
 import org.springframework.http.HttpStatus;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * 相册分类 API（地点/相似分组）。挂在 /api/fs 下沿用既有 JWT 鉴权；
@@ -47,4 +50,32 @@ public class AlbumController {
     public AlbumIndexService.AlbumStatus status() {
         return album.status();
     }
+
+    /** 「其他地点」按目录归集：一次看清哪些目录整批无定位，便于整组归置。 */
+    @GetMapping("/unplaced")
+    public List<AlbumIndexService.DirBucket> unplacedByDir() {
+        return album.unplacedByDir();
+    }
+
+    /**
+     * 人工批量指定地点。rels 与 dir 二选一：给 dir 则作用于该目录下所有无地点照片。
+     * 写入后 place_source='manual'，重索引不会覆盖。
+     */
+    @PostMapping("/place")
+    public Map<String, Object> assignPlace(@RequestBody PlaceRequest request) {
+        if (request.place() == null || request.place().isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "place 不能为空");
+        }
+        List<String> rels = request.rels();
+        if ((rels == null || rels.isEmpty()) && request.dir() != null) {
+            rels = album.unplacedRelsInDir(request.dir());
+        }
+        if (rels == null || rels.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "需提供 rels 或 dir");
+        }
+        int updated = album.assignPlace(rels, request.place());
+        return Map.of("updated", updated, "place", request.place().trim());
+    }
+
+    public record PlaceRequest(List<String> rels, String place, String dir) {}
 }
