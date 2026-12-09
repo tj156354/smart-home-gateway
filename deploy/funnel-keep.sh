@@ -11,7 +11,7 @@
 set -u
 
 TS_BIN="docker exec tailscale tailscale"
-HOST_SVC="n1-ha.tailbd9532.ts.net:443"
+HOST_SVC="<Funnel域名>:443"
 LOG=/vol1/smarthome/logs/funnel.log
 STATE=/vol1/smarthome/logs/.funnel-keep.state
 KEY_WARN_DAYS=30

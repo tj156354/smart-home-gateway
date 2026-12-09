@@ -26,23 +26,23 @@ echo -n "ingress="; curl -s -m 10 http://127.0.0.1:8090/api/public/ingress; echo
 
 echo "=== LAN 矩阵（/app/ 应 200；鉴权接口应仍 401；不存在路径应 404 而非 401） ==="
 for u in / /index.html /app /app/ /app/index.html /app/assets/index-BSmaQKwM.js /app/api/auth/status /api/auth/status /app/api/admin/host-status /api/admin/host-status /no-such-page /app/no-such-page /download/version.json; do
-  code=$(curl -s -o /dev/null -w '%{http_code}' -m 15 "http://192.168.31.164:8090$u")
+  code=$(curl -s -o /dev/null -w '%{http_code}' -m 15 "http://<主机SSH_IP>:8090$u")
   echo "  $u -> $code"
 done
 
 echo "=== /app/ 响应体前 80 字节（应为 HTML） ==="
-curl -s -m 15 "http://192.168.31.164:8090/app/" | head -c 80; echo
+curl -s -m 15 "http://<主机SSH_IP>:8090/app/" | head -c 80; echo
 
 echo "=== 直连 8443 ==="
 for u in / /app/ /app/index.html; do
-  echo -n "  $u -> "; curl -s -o /dev/null -w '%{http_code}' -m 15 -6 -k "https://j3160-x7k2m9.dns.army:8443$u"; echo
+  echo -n "  $u -> "; curl -s -o /dev/null -w '%{http_code}' -m 15 -6 -k "https://<直连域名>:8443$u"; echo
 done
 
 echo "=== Funnel 外网入口（302 目标应仍是 directUrl + /） ==="
-echo -n "funnel_root="; curl -s -o /dev/null -w '%{http_code}' -m 25 https://n1-ha.tailbd9532.ts.net/ ; echo
-echo -n "funnel_app_code="; curl -s -o /dev/null -w '%{http_code}' -m 25 https://n1-ha.tailbd9532.ts.net/app/ ; echo
-echo -n "funnel_app_loc="; curl -s -o /dev/null -w '%{redirect_url}' -m 25 https://n1-ha.tailbd9532.ts.net/app/ ; echo
-echo -n "funnel_app_noredir_code="; curl -s -o /dev/null -w '%{http_code}' -m 25 https://n1-ha.tailbd9532.ts.net/app/index.html ; echo
+echo -n "funnel_root="; curl -s -o /dev/null -w '%{http_code}' -m 25 https://<Funnel域名>/ ; echo
+echo -n "funnel_app_code="; curl -s -o /dev/null -w '%{http_code}' -m 25 https://<Funnel域名>/app/ ; echo
+echo -n "funnel_app_loc="; curl -s -o /dev/null -w '%{redirect_url}' -m 25 https://<Funnel域名>/app/ ; echo
+echo -n "funnel_app_noredir_code="; curl -s -o /dev/null -w '%{http_code}' -m 25 https://<Funnel域名>/app/index.html ; echo
 
 echo "=== 健康门控与 TRACE 撤销确认 ==="
 docker logs --since 2m smart-home-gateway 2>&1 | grep -cE 'TRACE'

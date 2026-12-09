@@ -28,9 +28,9 @@ echo "=== 演练后 funnel status ==="
 docker exec tailscale tailscale funnel status
 
 echo "=== 演练后本机实测外网入口 ==="
-echo -n "funnel_nav="; curl -s -o /dev/null -w '%{http_code}' -m 20 https://n1-ha.tailbd9532.ts.net/app/ ; echo
-echo -n "funnel_api="; curl -s -o /dev/null -w '%{http_code}' -m 20 https://n1-ha.tailbd9532.ts.net/app/api/admin/host-status ; echo
-echo -n "direct_self="; curl -s -o /dev/null -w '%{http_code}' -m 20 -6 https://j3160-x7k2m9.dns.army:8443/api/admin/host-status -k ; echo
+echo -n "funnel_nav="; curl -s -o /dev/null -w '%{http_code}' -m 20 https://<Funnel域名>/app/ ; echo
+echo -n "funnel_api="; curl -s -o /dev/null -w '%{http_code}' -m 20 https://<Funnel域名>/app/api/admin/host-status ; echo
+echo -n "direct_self="; curl -s -o /dev/null -w '%{http_code}' -m 20 -6 https://<直连域名>:8443/api/admin/host-status -k ; echo
 
 echo "=== funnel-keep 日志 ==="
 tail -n 20 /vol1/smarthome/logs/funnel.log

@@ -43,6 +43,12 @@ public class IngressRedirectFilter extends OncePerRequestFilter {
             chain.doFilter(request, response);
             return;
         }
+        // 未配置直连域名时不做 302，避免空目标自跳死循环
+        String directUrl = ingress.getDirectUrl();
+        if (directUrl == null || directUrl.isBlank()) {
+            chain.doFilter(request, response);
+            return;
+        }
         String host = request.getHeader("Host");
         if (host == null || !host.endsWith(ingress.getFunnelHostSuffix())) {
             chain.doFilter(request, response);
@@ -70,6 +76,6 @@ public class IngressRedirectFilter extends OncePerRequestFilter {
             return;
         }
         String query = request.getQueryString();
-        response.sendRedirect(ingress.getDirectUrl() + uri + (query == null ? "" : "?" + query));
+        response.sendRedirect(directUrl + uri + (query == null ? "" : "?" + query));
     }
 }

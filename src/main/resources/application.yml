@@ -105,9 +105,10 @@ management:
 
 # 外网入口自愈：固定域名直连（dynv6 DDNS + Let's Encrypt）与 Funnel 兜底双向切换
 # keystore 留空则 TLS/302 全部关闭（本地开发默认），生产由 compose 环境变量注入
+# 真实入口域名不入仓库：生产必须在 .env 注入 INGRESS_DIRECT_URL / INGRESS_FUNNEL_BASE，留空则 302 与直连健康探测自动关闭
 ingress:
-  direct-url: ${INGRESS_DIRECT_URL:https://j3160-x7k2m9.dns.army:8443}
-  funnel-base: ${INGRESS_FUNNEL_BASE:https://n1-ha.tailbd9532.ts.net}
+  direct-url: ${INGRESS_DIRECT_URL:}
+  funnel-base: ${INGRESS_FUNNEL_BASE:}
   funnel-host-suffix: ${INGRESS_FUNNEL_HOST_SUFFIX:.ts.net}
   redirect-enabled: ${INGRESS_REDIRECT_ENABLED:true}
   health-ifaces: ${INGRESS_HEALTH_IFACES:enp2s0,wlp3s0}

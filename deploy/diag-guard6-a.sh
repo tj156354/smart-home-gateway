@@ -23,8 +23,8 @@ echo "=== 5. 当前 /vol1/smarthome/scripts/v6-firewall.sh 的 LAN6 段 ==="
 sed -n '5,20p' /vol1/smarthome/scripts/v6-firewall.sh 2>&1
 
 echo "=== 6. DNS 记录全貌（A / AAAA）==="
-curl -s -m 8 -H "Accept: application/dns-json" "https://dns.alidns.com/resolve?name=j3160-x7k2m9.dns.army&type=A" | head -c 300; echo
-curl -s -m 8 -H "Accept: application/dns-json" "https://dns.alidns.com/resolve?name=j3160-x7k2m9.dns.army&type=AAAA" | head -c 300; echo
+curl -s -m 8 -H "Accept: application/dns-json" "https://dns.alidns.com/resolve?name=<直连域名>&type=A" | head -c 300; echo
+curl -s -m 8 -H "Accept: application/dns-json" "https://dns.alidns.com/resolve?name=<直连域名>&type=AAAA" | head -c 300; echo
 
 echo "=== 7. 主机公网 IPv4 是什么 ==="
 curl -4 -s -m 8 https://api.ipify.org 2>&1; echo
@@ -34,13 +34,13 @@ V6=$(ip -6 -o addr show dev enp2s0 scope global | awk '{print $4}' | cut -d/ -f1
 echo "stable_gua=$V6"
 curl -6 -sk -m 10 -o /dev/null -w "  v6_literal=%{http_code} connect=%{time_connect} ssl=%{ssl_verify_result}\n" \
   "https://[$V6]:8443/actuator/health" 2>&1
-curl -6 -sk -m 10 --resolve "j3160-x7k2m9.dns.army:8443:[$V6]" -o /dev/null \
-  -w "  v6_sni=%{http_code} ssl=%{ssl_verify_result}\n" "https://j3160-x7k2m9.dns.army:8443/actuator/health" 2>&1
+curl -6 -sk -m 10 --resolve "<直连域名>:8443:[$V6]" -o /dev/null \
+  -w "  v6_sni=%{http_code} ssl=%{ssl_verify_result}\n" "https://<直连域名>:8443/actuator/health" 2>&1
 
 echo "=== 9. IPv4 直连自测（验证 A 记录是否是死路）==="
-curl -4 -sk -m 8 -o /dev/null -w "  v4_code=%{http_code}\n" https://j3160-x7k2m9.dns.army:8443/actuator/health 2>&1
+curl -4 -sk -m 8 -o /dev/null -w "  v4_code=%{http_code}\n" https://<直连域名>:8443/actuator/health 2>&1
 
 echo "=== 10. 默认解析顺序（curl 不加 -4/-6）==="
 curl -s -m 12 -o /dev/null -w "  default_code=%{http_code} ip=%{remote_ip} time=%{time_total}\n" \
-  https://j3160-x7k2m9.dns.army:8443/actuator/health 2>&1
+  https://<直连域名>:8443/actuator/health 2>&1
 echo DIAG4_DONE

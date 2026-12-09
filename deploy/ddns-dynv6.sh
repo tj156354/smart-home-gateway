@@ -4,7 +4,7 @@
 set -u
 # 多接口 failover：按 IFACES 顺序（有线优先）取第一个稳定 GUA，拔线/无线接管后一个 cron 周期内自愈
 IFACES=${IFACES:-enp2s0 wlp3s0}
-ZONE=j3160-x7k2m9.dns.army
+ZONE=<直连域名>
 TOKEN_FILE=/vol1/smarthome/secrets/dynv6.token
 LOG=/vol1/smarthome/logs/ddns.log
 install -d -m 755 /vol1/smarthome/logs 2>/dev/null

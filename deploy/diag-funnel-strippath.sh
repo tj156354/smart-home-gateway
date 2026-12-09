@@ -3,7 +3,7 @@
 # 判据：/app/app/ 若被 Funnel 剥一层 -> 网关收到 /app/ -> 剥前缀 -> /index.html -> 302 到直连域名
 #       若不剥            -> 网关收到 /app/app/ -> 剥一层 -> /app/ -> 无此资源 -> 401
 set -u
-F=https://n1-ha.tailbd9532.ts.net
+F=https://<Funnel域名>
 probe() {
   local p="$1"
   local code loc
@@ -19,7 +19,7 @@ probe /app/index.html
 probe /app/api/public/ingress
 echo "=== 直连域名同路径对照（无 Funnel 参与） ==="
 for p in /app/ /app/app/ ; do
-  code=$(curl -s -o /dev/null -w '%{http_code}' -m 20 -6 -k "https://j3160-x7k2m9.dns.army:8443$p")
+  code=$(curl -s -o /dev/null -w '%{http_code}' -m 20 -6 -k "https://<直连域名>:8443$p")
   echo "  $p -> $code"
 done
 exit 0

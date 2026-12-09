@@ -1,6 +1,6 @@
 #!/bin/bash
 # 只读诊断：定位直连健康门控 directHealthy=false 的卡点（需在 J3160 上以 root 执行）
-# 用法：printf '%s\n' "$PW" | ssh TJ@192.168.31.164 'sudo -S -p "" bash /tmp/diag-ingress.sh'
+# 用法：printf '%s\n' "$PW" | ssh TJ@<主机SSH_IP> 'sudo -S -p "" bash /tmp/diag-ingress.sh'
 set -u
 C="docker exec smart-home-gateway"
 
@@ -16,7 +16,7 @@ $C cat /etc/resolv.conf
 
 echo "=== 4. container DoH 出网 (curl) ==="
 $C curl -s -m 8 -H "Accept: application/dns-json" \
-  "https://dns.alidns.com/resolve?name=j3160-x7k2m9.dns.army&type=AAAA"
+  "https://dns.alidns.com/resolve?name=<直连域名>&type=AAAA"
 echo "  curl_rc=$?"
 
 echo "=== 5. container 本地 8443 ==="

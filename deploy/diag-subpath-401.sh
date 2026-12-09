@@ -1,7 +1,7 @@
 #!/bin/bash
 # 只读定性：确认 /app/ 401 是授权拒绝（网关自定义入口点 JSON），以及子路径下静态资源是否可达
 set -u
-B=http://192.168.31.164:8090
+B=http://<主机SSH_IP>:8090
 echo "=== /app/ 响应体与头 ==="
 curl -s -D - -m 10 "$B/app/" | head -20
 echo

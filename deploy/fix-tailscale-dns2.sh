@@ -28,19 +28,19 @@ bash /vol1/smarthome/scripts/funnel-keep.sh; echo "keep_rc=$?"
 docker exec tailscale tailscale serve status --json 2>&1 | tr -d ' \n\t' ; echo
 
 echo "=== 外网入口实测 ==="
-echo -n "funnel_root="; curl -s -o /dev/null -w '%{http_code}' -m 25 https://n1-ha.tailbd9532.ts.net/ ; echo
-echo -n "funnel_app=";  curl -s -o /dev/null -w '%{http_code}' -m 25 https://n1-ha.tailbd9532.ts.net/app/ ; echo
-echo -n "funnel_app_loc="; curl -s -o /dev/null -w '%{redirect_url}' -m 25 https://n1-ha.tailbd9532.ts.net/app/ ; echo
-echo -n "funnel_apk=";  curl -s -o /dev/null -w '%{http_code}' -m 25 https://n1-ha.tailbd9532.ts.net/apk/ ; echo
-echo -n "direct_root="; curl -s -o /dev/null -w '%{http_code}' -m 25 -6 -k https://j3160-x7k2m9.dns.army:8443/ ; echo
-echo -n "direct_app=";  curl -s -o /dev/null -w '%{http_code}' -m 25 -6 -k https://j3160-x7k2m9.dns.army:8443/app/ ; echo
+echo -n "funnel_root="; curl -s -o /dev/null -w '%{http_code}' -m 25 https://<Funnel域名>/ ; echo
+echo -n "funnel_app=";  curl -s -o /dev/null -w '%{http_code}' -m 25 https://<Funnel域名>/app/ ; echo
+echo -n "funnel_app_loc="; curl -s -o /dev/null -w '%{redirect_url}' -m 25 https://<Funnel域名>/app/ ; echo
+echo -n "funnel_apk=";  curl -s -o /dev/null -w '%{http_code}' -m 25 https://<Funnel域名>/apk/ ; echo
+echo -n "direct_root="; curl -s -o /dev/null -w '%{http_code}' -m 25 -6 -k https://<直连域名>:8443/ ; echo
+echo -n "direct_app=";  curl -s -o /dev/null -w '%{http_code}' -m 25 -6 -k https://<直连域名>:8443/app/ ; echo
 
 echo "=== 8091 是否有监听（/apk/ 后端） ==="
 ss -ltnp 2>/dev/null | grep -E ':8091|:8090|:8443|:8123' || netstat -ltnp 2>/dev/null | grep -E ':8091|:8090|:8443|:8123'
 
 echo "=== LAN 路径矩阵 ==="
 for u in / /index.html /app /app/ /app/index.html /api/auth/status /download/SmartHome.apk; do
-  code=$(curl -s -o /dev/null -w '%{http_code}' -m 10 "http://192.168.31.164:8090$u")
+  code=$(curl -s -o /dev/null -w '%{http_code}' -m 10 "http://<主机SSH_IP>:8090$u")
   echo "  $u -> $code"
 done
 

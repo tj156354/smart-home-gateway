@@ -6,13 +6,13 @@ PW=__REDACTED_SUDO__
 S() { echo "$PW" | sudo -S "$@"; }
 WUUID=$(S nmcli -t -f UUID,TYPE con show | grep 802-3-ethernet | head -1 | cut -d: -f1)
 echo WUUID=$WUUID
-S nmcli con mod "$WUUID" ipv4.addresses "192.168.31.164/24,192.168.31.183/24" ipv4.gateway 192.168.31.1 ipv4.dns 192.168.31.1
+S nmcli con mod "$WUUID" ipv4.addresses "<主机SSH_IP>/24,<应用入口IP>/24" ipv4.gateway <路由网关IP> ipv4.dns <路由网关IP>
 echo WIRED_MOD=$?
 # 家里 WiFi（SSID wugui&fish，现由小米路由器发出，客户端拿 31.x DHCP）
 S nmcli con mod "wugui&fish" ipv4.method auto ipv4.addresses "" ipv4.gateway "" ipv4.dns "" && echo WIFI_MOD=ok || echo WIFI_MOD=skip
 S nmcli con up "$WUUID" || true
 sleep 4
 ip -4 addr show | grep inet
-ping -c 2 -W 2 192.168.31.1 && echo GW_OK
+ping -c 2 -W 2 <路由网关IP> && echo GW_OK
 ping -c 2 -W 3 baidu.com && echo INTERNET_OK
 echo MIG_DONE

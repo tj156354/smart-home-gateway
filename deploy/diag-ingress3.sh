@@ -1,6 +1,6 @@
 #!/bin/bash
 # 只读诊断 3：定位健康门控五个子检查里到底哪个静默返回 false
-# 用法：printf '%s\n' "$PW" | ssh TJ@192.168.31.164 'sudo -S -p "" bash /tmp/diag-ingress3.sh'
+# 用法：printf '%s\n' "$PW" | ssh TJ@<主机SSH_IP> 'sudo -S -p "" bash /tmp/diag-ingress3.sh'
 set -u
 G="docker exec smart-home-gateway"
 
@@ -11,12 +11,12 @@ echo "=== 2. keytool 证书明细 ==="
 $G sh -c 'keytool -list -v -keystore /app/secrets/gateway.p12 -storepass "$SSL_KEYSTORE_PASSWORD" 2>&1 | grep -E "Alias|Entry type|Owner|Valid" | head -8'
 
 echo "=== 3. 容器内 DoH 多口径对照 ==="
-$G sh -c 'curl -s -m 8 -H "Accept: application/dns-json" -o /dev/null -w "  default=%{http_code}\n" "https://dns.alidns.com/resolve?name=j3160-x7k2m9.dns.army&type=AAAA"'
-$G sh -c 'curl -s -m 8 -A "Java-http-client/21.0.5" -H "Accept: application/dns-json" -o /dev/null -w "  java_ua=%{http_code}\n" "https://dns.alidns.com/resolve?name=j3160-x7k2m9.dns.army&type=AAAA"'
-$G sh -c 'curl -s -m 8 --http1.1 -H "Accept: application/dns-json" -o /dev/null -w "  http11=%{http_code}\n" "https://dns.alidns.com/resolve?name=j3160-x7k2m9.dns.army&type=AAAA"'
-$G sh -c 'curl -4 -s -m 8 -H "Accept: application/dns-json" -o /dev/null -w "  v4=%{http_code}\n" "https://dns.alidns.com/resolve?name=j3160-x7k2m9.dns.army&type=AAAA"'
-$G sh -c 'curl -6 -s -m 8 -H "Accept: application/dns-json" -o /dev/null -w "  v6=%{http_code}\n" "https://dns.alidns.com/resolve?name=j3160-x7k2m9.dns.army&type=AAAA"'
-$G sh -c 'curl -s -m 8 -H "Accept: application/dns-json" "https://dns.alidns.com/resolve?name=j3160-x7k2m9.dns.army&type=AAAA" | head -c 300; echo'
+$G sh -c 'curl -s -m 8 -H "Accept: application/dns-json" -o /dev/null -w "  default=%{http_code}\n" "https://dns.alidns.com/resolve?name=<直连域名>&type=AAAA"'
+$G sh -c 'curl -s -m 8 -A "Java-http-client/21.0.5" -H "Accept: application/dns-json" -o /dev/null -w "  java_ua=%{http_code}\n" "https://dns.alidns.com/resolve?name=<直连域名>&type=AAAA"'
+$G sh -c 'curl -s -m 8 --http1.1 -H "Accept: application/dns-json" -o /dev/null -w "  http11=%{http_code}\n" "https://dns.alidns.com/resolve?name=<直连域名>&type=AAAA"'
+$G sh -c 'curl -4 -s -m 8 -H "Accept: application/dns-json" -o /dev/null -w "  v4=%{http_code}\n" "https://dns.alidns.com/resolve?name=<直连域名>&type=AAAA"'
+$G sh -c 'curl -6 -s -m 8 -H "Accept: application/dns-json" -o /dev/null -w "  v6=%{http_code}\n" "https://dns.alidns.com/resolve?name=<直连域名>&type=AAAA"'
+$G sh -c 'curl -s -m 8 -H "Accept: application/dns-json" "https://dns.alidns.com/resolve?name=<直连域名>&type=AAAA" | head -c 300; echo'
 
 echo "=== 4. 容器内解析能力 ==="
 $G sh -c 'getent hosts dns.alidns.com 2>&1 | head -4 || echo "  getent missing"'

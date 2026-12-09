@@ -86,6 +86,9 @@ public class IngressHealthService {
     }
 
     private boolean dnsMatches() throws Exception {
+        if (ingress.getDirectUrl() == null || ingress.getDirectUrl().isBlank()) {
+            return false;
+        }
         String current = currentStableV6();
         if (current == null) {
             return false;

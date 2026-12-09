@@ -54,7 +54,7 @@
 | `deploy/v6-firewall.sh` 硬编码 LAN6 前缀 BUG | 已修，动态取当前 /64，幂等重建自有链 | GUARD6 曾显示 `-s 240e:35c:3f32:8600::/64 -j ACCEPT`；root cron `*/5` + `@reboot` |
 | dynv6 DDNS 上报 | 已部署 | `/vol1/smarthome/scripts/ddns-dynv6.sh`，TJ cron `*/5`，日志 `/vol1/smarthome/logs/ddns.log` |
 | 证书签发 + 自动续期 | 已部署（ZeroSSL） | `~/.acme.sh`（gitee 作者镜像，用户指定），TJ cron `16 3,9,15,21 * * *`，`Le_NextRenewTime=1801152789`（约 2027-01-26） |
-| 网关 8443 TLS 连接器 | 已部署 | `HttpsConnectorConfig.java`；证书 `CN=j3160-x7k2m9.dns.army`，`Verify return code: 0 (ok)` |
+| 网关 8443 TLS 连接器 | 已部署 | `HttpsConnectorConfig.java`；证书 `CN=<直连域名>`，`Verify return code: 0 (ok)` |
 | Funnel 入口健康门控 302 | 已部署 | `IngressRedirectFilter.java` + `IngressHealthService.java`；funnel_nav=302、funnel_api=200、lan=200 |
 | 前端 fetch 兜底 JS | 已部署 | `frontend/src/ingressFallback.js`，在 `main.jsx` 最先 import |
 | 公开状态接口 | 已部署 | `GET /api/public/ingress`（SecurityConfig 已放行） |
@@ -68,7 +68,7 @@
 ## 2. 当前实时状态（2026-11-13 22:10 采集，执行时请重新采集）
 
 ```
-主机        membank (J3160 fnOS)，TJ@192.168.31.164，uptime 6 分钟（刚重启过）
+主机        membank (J3160 fnOS)，TJ@<主机SSH_IP>，uptime 6 分钟（刚重启过）
 PD 前缀     又轮换了一次：240e:35c:3f32:8600::/64  →  240e:35c:3f41:9700::/64
 当前稳定GUA 240e:35c:3f41:9700:2e0:70ff:fe89:2c5e
 另有地址    240e:35c:3f41:9700::8af/128（DHCPv6 IA_NA）、...:842d:8283:8600:4332/64（隐私临时）
@@ -97,7 +97,7 @@ env keys    gateway/.env 里有 INGRESS_TLS_KEYSTORE、SSL_KEYSTORE_PASSWORD
 **目的**：验证"路由重启 → 前缀轮换 → DDNS 上报 → DNS 生效 → 健康门控转真 → 302 恢复"整条自愈链在真实事件中成立。
 
 ```bash
-ssh -o BatchMode=yes -o ConnectTimeout=8 TJ@192.168.31.164 'date; echo "--- ddns ---"; tail -6 /vol1/smarthome/logs/ddns.log; echo "--- stable gua ---"; ip -6 -o addr show dev enp2s0 scope global | grep "ff:fe"; echo "--- ingress ---"; curl -s -m 6 http://127.0.0.1:8090/api/public/ingress; echo; echo "--- doh ---"; curl -s -m 8 -H "Accept: application/dns-json" "https://dns.alidns.com/resolve?name=j3160-x7k2m9.dns.army&type=AAAA"; echo; echo "--- tls local ---"; curl -sk -o /dev/null -w "tls8443=%{http_code}\n" https://127.0.0.1:8443/actuator/health'
+ssh -o BatchMode=yes -o ConnectTimeout=8 TJ@<主机SSH_IP> 'date; echo "--- ddns ---"; tail -6 /vol1/smarthome/logs/ddns.log; echo "--- stable gua ---"; ip -6 -o addr show dev enp2s0 scope global | grep "ff:fe"; echo "--- ingress ---"; curl -s -m 6 http://127.0.0.1:8090/api/public/ingress; echo; echo "--- doh ---"; curl -s -m 8 -H "Accept: application/dns-json" "https://dns.alidns.com/resolve?name=<直连域名>&type=AAAA"; echo; echo "--- tls local ---"; curl -sk -o /dev/null -w "tls8443=%{http_code}\n" https://127.0.0.1:8443/actuator/health'
 ```
 
 **验收标准（全部满足才算过）**
@@ -108,7 +108,7 @@ ssh -o BatchMode=yes -o ConnectTimeout=8 TJ@192.168.31.164 'date; echo "--- ddns
 
 **若 10 分钟后仍 false，按此顺序排查（不要跳）**
 1. ddns 日志是否还在报 ERR / 超时 → 是则先做步骤 B
-2. DoH 的 AAAA 是否仍是旧前缀 → 是则等 TTL（dynv6 TTL 较短），可用权威复核：`nslookup -type=AAAA j3160-x7k2m9.dns.army ns2.dynv6.com`（主机若无 nslookup 就跳过，只等）
+2. DoH 的 AAAA 是否仍是旧前缀 → 是则等 TTL（dynv6 TTL 较短），可用权威复核：`nslookup -type=AAAA <直连域名> ns2.dynv6.com`（主机若无 nslookup 就跳过，只等）
 3. `tls8443` 是否 200 → 不是则看网关日志 TLS 连接器
 4. 证书是否过期/域名不符：`openssl pkcs12 -in /vol1/smarthome/secrets/gateway.p12 -passin file:/vol1/smarthome/secrets/keystore.pw -nokeys -clcerts 2>/dev/null | openssl x509 -noout -subject -dates`
 5. 容器内能否看到 enp2s0：`sudo docker exec smart-home-gateway cat /proc/net/if_inet6`（host 网络，应该能看到；列序见 0.4）
@@ -145,8 +145,8 @@ exit "$RC"
 
 **部署（不需要 sudo，TJ 拥有 scripts 目录）**
 ```bash
-scp deploy/ddns-dynv6.sh TJ@192.168.31.164:/vol1/smarthome/scripts/ddns-dynv6.sh
-ssh TJ@192.168.31.164 'sed -i "s/\r$//" /vol1/smarthome/scripts/ddns-dynv6.sh && chmod 755 /vol1/smarthome/scripts/ddns-dynv6.sh && bash /vol1/smarthome/scripts/ddns-dynv6.sh; echo "manual_rc=$?"; tail -2 /vol1/smarthome/logs/ddns.log'
+scp deploy/ddns-dynv6.sh TJ@<主机SSH_IP>:/vol1/smarthome/scripts/ddns-dynv6.sh
+ssh TJ@<主机SSH_IP> 'sed -i "s/\r$//" /vol1/smarthome/scripts/ddns-dynv6.sh && chmod 755 /vol1/smarthome/scripts/ddns-dynv6.sh && bash /vol1/smarthome/scripts/ddns-dynv6.sh; echo "manual_rc=$?"; tail -2 /vol1/smarthome/logs/ddns.log'
 ```
 
 **验收标准**
@@ -180,36 +180,36 @@ echo SUDOERS_OK
 ```
 执行（`PW` 是用户当次会话给的密码，**不要写进任何文件**，只在命令里用变量）：
 ```bash
-printf '%s\n' "$PW" | ssh TJ@192.168.31.164 'sudo -S -p "" bash /tmp/rootops-c.sh'
+printf '%s\n' "$PW" | ssh TJ@<主机SSH_IP> 'sudo -S -p "" bash /tmp/rootops-c.sh'
 ```
 **安全阀**：`visudo -c` 必须输出 OK。若报错，立刻 `sudo rm -f /etc/sudoers.d/smarthome-gw-restart` 并停下报告（只删这一个自己刚建的文件）。
 做完后删除本地 `deploy/tmp-gwrestart.sudoers`（这是本次自己创建的临时文件，可删）。
 
 #### C2. 验证免密重启生效（会重启网关，停机约 45 秒）
 ```bash
-ssh TJ@192.168.31.164 'sudo -n /usr/bin/docker restart smart-home-gateway && echo RESTART_OK; sleep 50; curl -s -o /dev/null -w "health=%{http_code}\n" http://127.0.0.1:8090/actuator/health; curl -sk -o /dev/null -w "tls8443=%{http_code}\n" https://127.0.0.1:8443/actuator/health'
+ssh TJ@<主机SSH_IP> 'sudo -n /usr/bin/docker restart smart-home-gateway && echo RESTART_OK; sleep 50; curl -s -o /dev/null -w "health=%{http_code}\n" http://127.0.0.1:8090/actuator/health; curl -sk -o /dev/null -w "tls8443=%{http_code}\n" https://127.0.0.1:8443/actuator/health'
 ```
 验收：`RESTART_OK`、`health=200`、`tls8443=200`。
 
 #### C3. 改写 acme.sh 的 reloadcmd（TJ 用户，无需 sudo，**不重新签发**）
 ```bash
-ssh TJ@192.168.31.164 '~/.acme.sh/acme.sh --install-cert -d j3160-x7k2m9.dns.army --key-file /vol1/smarthome/secrets/tls.key --fullchain-file /vol1/smarthome/secrets/fullchain.pem --reloadcmd "openssl pkcs12 -export -in /vol1/smarthome/secrets/fullchain.pem -inkey /vol1/smarthome/secrets/tls.key -out /vol1/smarthome/secrets/gateway.p12 -passout file:/vol1/smarthome/secrets/keystore.pw && chmod 600 /vol1/smarthome/secrets/gateway.p12 && sudo -n /usr/bin/docker restart smart-home-gateway"'
+ssh TJ@<主机SSH_IP> '~/.acme.sh/acme.sh --install-cert -d <直连域名> --key-file /vol1/smarthome/secrets/tls.key --fullchain-file /vol1/smarthome/secrets/fullchain.pem --reloadcmd "openssl pkcs12 -export -in /vol1/smarthome/secrets/fullchain.pem -inkey /vol1/smarthome/secrets/tls.key -out /vol1/smarthome/secrets/gateway.p12 -passout file:/vol1/smarthome/secrets/keystore.pw && chmod 600 /vol1/smarthome/secrets/gateway.p12 && sudo -n /usr/bin/docker restart smart-home-gateway"'
 ```
 注意：`keystore.pw` 内容不变，所以 `gateway/.env` 里的 `SSL_KEYSTORE_PASSWORD` 不用改。
 
 #### C4. 演练续期链路（**禁止 --force**）
 手动执行一次 reloadcmd 的等价命令，确认 p12 重新生成 + 容器重启 + TLS 正常：
 ```bash
-ssh TJ@192.168.31.164 'ls -l --time-style=+%F_%T /vol1/smarthome/secrets/gateway.p12; openssl pkcs12 -export -in /vol1/smarthome/secrets/fullchain.pem -inkey /vol1/smarthome/secrets/tls.key -out /vol1/smarthome/secrets/gateway.p12 -passout file:/vol1/smarthome/secrets/keystore.pw && chmod 600 /vol1/smarthome/secrets/gateway.p12 && sudo -n /usr/bin/docker restart smart-home-gateway && echo RELOAD_OK; sleep 50; ls -l --time-style=+%F_%T /vol1/smarthome/secrets/gateway.p12; curl -sk -o /dev/null -w "tls8443=%{http_code}\n" https://127.0.0.1:8443/actuator/health; echo | openssl s_client -connect 127.0.0.1:8443 -servername j3160-x7k2m9.dns.army 2>/dev/null | openssl x509 -noout -subject -dates'
+ssh TJ@<主机SSH_IP> 'ls -l --time-style=+%F_%T /vol1/smarthome/secrets/gateway.p12; openssl pkcs12 -export -in /vol1/smarthome/secrets/fullchain.pem -inkey /vol1/smarthome/secrets/tls.key -out /vol1/smarthome/secrets/gateway.p12 -passout file:/vol1/smarthome/secrets/keystore.pw && chmod 600 /vol1/smarthome/secrets/gateway.p12 && sudo -n /usr/bin/docker restart smart-home-gateway && echo RELOAD_OK; sleep 50; ls -l --time-style=+%F_%T /vol1/smarthome/secrets/gateway.p12; curl -sk -o /dev/null -w "tls8443=%{http_code}\n" https://127.0.0.1:8443/actuator/health; echo | openssl s_client -connect 127.0.0.1:8443 -servername <直连域名> 2>/dev/null | openssl x509 -noout -subject -dates'
 ```
 再核对 conf 里的 reloadcmd 已更新（base64 要解码看）：
 ```bash
-ssh TJ@192.168.31.164 'grep -h "^Le_ReloadCmd=" ~/.acme.sh/j3160-x7k2m9.dns.army*/j3160-x7k2m9.dns.army.conf | sed -e "s/.*__ACME_BASE64__START_//" -e "s/__ACME_BASE64__END_.*//" | base64 -d; echo'
+ssh TJ@<主机SSH_IP> 'grep -h "^Le_ReloadCmd=" ~/.acme.sh/<直连域名>*/<直连域名>.conf | sed -e "s/.*__ACME_BASE64__START_//" -e "s/__ACME_BASE64__END_.*//" | base64 -d; echo'
 ```
 
 **验收标准**
 1. `RELOAD_OK`，p12 的 mtime 变成刚才
-2. `tls8443=200`，证书 subject 仍是 `CN=j3160-x7k2m9.dns.army`，有效期未变（没被重新签发）
+2. `tls8443=200`，证书 subject 仍是 `CN=<直连域名>`，有效期未变（没被重新签发）
 3. 解码后的 reloadcmd 里是 `sudo -n /usr/bin/docker restart smart-home-gateway`，**不再有** `RESTART_SKIPPED`
 4. `Le_NextRenewTime` 仍是 `1801152789` 附近（没被重置）
 
@@ -221,10 +221,10 @@ ssh TJ@192.168.31.164 'grep -h "^Le_ReloadCmd=" ~/.acme.sh/j3160-x7k2m9.dns.army
 
 #### D1. 先只读摸清现状（需 sudo）
 ```bash
-ssh TJ@192.168.31.164 'sudo docker exec tailscale tailscale version; echo "--- funnel ---"; sudo docker exec tailscale tailscale funnel status; echo "--- serve ---"; sudo docker exec tailscale tailscale serve status; echo "--- self ---"; sudo docker exec tailscale tailscale status --json | head -c 3000'
+ssh TJ@<主机SSH_IP> 'sudo docker exec tailscale tailscale version; echo "--- funnel ---"; sudo docker exec tailscale tailscale funnel status; echo "--- serve ---"; sudo docker exec tailscale tailscale serve status; echo "--- self ---"; sudo docker exec tailscale tailscale status --json | head -c 3000'
 ```
 从输出里记录：
-- Funnel 的对外路径映射（已知 `funnelPrefix=/app`，公网域名 `https://n1-ha.tailbd9532.ts.net`）
+- Funnel 的对外路径映射（已知 `funnelPrefix=/app`，公网域名 `https://<Funnel域名>`）
 - `Self.KeyExpiry`（节点密钥过期时间）、`Self.Online`
 - 当前 https 端口与后端目标（应为 `http://127.0.0.1:8090` 一类）
 
@@ -262,8 +262,8 @@ crontab -l
 
 ** Funnel 侧验证命令（在主机上跑，模拟外网入口）**
 ```bash
-curl -s -o /dev/null -w "funnel_nav=%{http_code} loc=%{redirect_url}\n" -H "Accept: text/html" https://n1-ha.tailbd9532.ts.net/app/
-curl -s -o /dev/null -w "funnel_api=%{http_code}\n" https://n1-ha.tailbd9532.ts.net/app/api/public/ingress
+curl -s -o /dev/null -w "funnel_nav=%{http_code} loc=%{redirect_url}\n" -H "Accept: text/html" https://<Funnel域名>/app/
+curl -s -o /dev/null -w "funnel_api=%{http_code}\n" https://<Funnel域名>/app/api/public/ingress
 curl -s -o /dev/null -w "lan=%{http_code}\n" http://127.0.0.1:8090/actuator/health
 ```
 
@@ -273,14 +273,14 @@ curl -s -o /dev/null -w "lan=%{http_code}\n" http://127.0.0.1:8090/actuator/heal
 
 #### E1. Windows 本机（若本机有 IPv6 才有效）
 ```bash
-curl -sS -o /dev/null -w "code=%{http_code} ssl_verify=%{ssl_verify_result} time=%{time_total}\n" https://j3160-x7k2m9.dns.army:8443/actuator/health
-curl -sS -I https://j3160-x7k2m9.dns.army:8443/ | head -5
+curl -sS -o /dev/null -w "code=%{http_code} ssl_verify=%{ssl_verify_result} time=%{time_total}\n" https://<直连域名>:8443/actuator/health
+curl -sS -I https://<直连域名>:8443/ | head -5
 ```
 验收：`code=200`、`ssl_verify=0`（证书链校验通过）。若超时且本机无 IPv6，属正常，转 E2。
 
 #### E2. 手机浏览器（**关 WiFi，用移动数据**，这是真外网）
-1. 打开 `https://n1-ha.tailbd9532.ts.net/app`
-2. 期望：地址栏跳到 `https://j3160-x7k2m9.dns.army:8443/`，页面正常加载、证书无告警
+1. 打开 `https://<Funnel域名>/app`
+2. 期望：地址栏跳到 `https://<直连域名>:8443/`，页面正常加载、证书无告警
 3. 记录：跳转耗时、首屏耗时、是否被拦/是否跳到外部浏览器
 
 #### E3. APP 实测（同一台手机，移动数据）
@@ -307,10 +307,10 @@ curl -sS -I https://j3160-x7k2m9.dns.army:8443/ | head -5
 `C:\Users\Admin\.qoder\projects\D--qoderWorkSpace-smart-home-gateway\配置总账.md`
 
 **章节结构**
-1. 主机与系统：J3160 fnOS（hostname membank）、TJ@192.168.31.164、31.x 有线双地址、WiFi 备份已停用、N1 已退役且唯一性配置已移交
+1. 主机与系统：J3160 fnOS（hostname membank）、TJ@<主机SSH_IP>、31.x 有线双地址、WiFi 备份已停用、N1 已退役且唯一性配置已移交
 2. 网络：光猫/小米路由 PPPoEv6、**PD 前缀每次重启轮换**、稳定 IID `2e0:70ff:fe89:2c5e`、IPv6 防火墙策略（路由关墙 + 主机 GUARD6 精准放行 8090/8443）、MSS 钳制 1400
-3. 域名与证书：dynv6 账号 `18700889044@163.com`、zone `j3160-x7k2m9.dns.army`、token（值 + 主机路径 `/vol1/smarthome/secrets/dynv6.token`）、CA=ZeroSSL（**为什么不用 LE：dns.army 共享后缀限流**）、续期 cron、下次续期时间、acme.sh 来源=gitee 作者镜像
-4. Tailscale：tailnet `tailbd9532`、节点名 `n1-ha`、Funnel 公网域名与路径映射、容器与状态目录、node key 过期状态、管理台账号
+3. 域名与证书：dynv6 账号 `18700889044@163.com`、zone `<直连域名>`、token（值 + 主机路径 `/vol1/smarthome/secrets/dynv6.token`）、CA=ZeroSSL（**为什么不用 LE：dns.army 共享后缀限流**）、续期 cron、下次续期时间、acme.sh 来源=gitee 作者镜像
+4. Tailscale：tailnet `<tailnet名>`、节点名 `n1-ha`、Funnel 公网域名与路径映射、容器与状态目录、node key 过期状态、管理台账号
 5. 服务与端口：8090 网关 HTTP / 8443 网关 HTTPS / 8123 HA / 1883 MQTT / 9001 Z2M / 5244 AList
 6. 账号密码表：已知的填（如 AList admin、HA、MQTT、GitHub、dynv6），**未知的标"待用户提供 / 密码管理器"，不要编造**
 7. 机密文件位置与权限：`/vol1/smarthome/secrets/*`（600）、`/vol1/smarthome/gateway/.env`（含 `SSL_KEYSTORE_PASSWORD`）
@@ -331,7 +331,7 @@ curl -sS -I https://j3160-x7k2m9.dns.army:8443/ | head -5
  only 在服务端稳定验证通过后做，用户表态"版本可随意迭代只要整体有益"。
 1. 先定位壳工程（不在本仓库，参考记忆 `smart-home-app-apk-download-smarthome-apk-funnel-ipv6-only.md`、`app-build-7.md`、`windows-capacitor-apk.md`）
 2. 读 `capacitor.config.*` 的 `allowNavigation` 与 MainActivity，确认 ≤build7 是否会拦外部域名（这也是 E3 的答案来源）
-3. build 9 改动：壳冷启动探测候选加入固定域名 `https://j3160-x7k2m9.dns.army:8443`（省一跳 Funnel、闭合新壳死角）+ 把该域名加进 `allowNavigation`
+3. build 9 改动：壳冷启动探测候选加入固定域名 `https://<直连域名>:8443`（省一跳 Funnel、闭合新壳死角）+ 把该域名加进 `allowNavigation`
 4. 构建、上传分发（`/download/SmartHome.apk`）、验证更新弹窗链路
 
 **不要在本轮主动做 G**，除非用户点头。
@@ -352,21 +352,21 @@ ls -l target/smart-home-gateway-0.1.0-SNAPSHOT.jar
 ### 4.2 部署到 J3160
 ```bash
 # 1) 备份现网 jar（回滚用）
-ssh TJ@192.168.31.164 'cp /vol1/smarthome/gateway/app.jar /vol1/smarthome/gateway/app.jar.bak && echo BACKUP_OK'
+ssh TJ@<主机SSH_IP> 'cp /vol1/smarthome/gateway/app.jar /vol1/smarthome/gateway/app.jar.bak && echo BACKUP_OK'
 # 2) 传新 jar
-scp target/smart-home-gateway-0.1.0-SNAPSHOT.jar TJ@192.168.31.164:/tmp/app-new.jar
-ssh TJ@192.168.31.164 'cp /tmp/app-new.jar /vol1/smarthome/gateway/app.jar && echo JAR_COPIED'
+scp target/smart-home-gateway-0.1.0-SNAPSHOT.jar TJ@<主机SSH_IP>:/tmp/app-new.jar
+ssh TJ@<主机SSH_IP> 'cp /tmp/app-new.jar /vol1/smarthome/gateway/app.jar && echo JAR_COPIED'
 # 3) recreate（需 sudo，用 root 脚本 + stdin 密码）
-printf '%s\n' "$PW" | ssh TJ@192.168.31.164 'sudo -S -p "" docker compose -f /vol1/smarthome/compose.yaml up -d --force-recreate gateway'
+printf '%s\n' "$PW" | ssh TJ@<主机SSH_IP> 'sudo -S -p "" docker compose -f /vol1/smarthome/compose.yaml up -d --force-recreate gateway'
 # 4) 等启动再验证
-ssh TJ@192.168.31.164 'sleep 50; curl -s -o /dev/null -w "health=%{http_code}\n" http://127.0.0.1:8090/actuator/health; curl -s http://127.0.0.1:8090/api/public/ingress; echo; curl -sk -o /dev/null -w "tls8443=%{http_code}\n" https://127.0.0.1:8443/actuator/health'
+ssh TJ@<主机SSH_IP> 'sleep 50; curl -s -o /dev/null -w "health=%{http_code}\n" http://127.0.0.1:8090/actuator/health; curl -s http://127.0.0.1:8090/api/public/ingress; echo; curl -sk -o /dev/null -w "tls8443=%{http_code}\n" https://127.0.0.1:8443/actuator/health'
 ```
 **只改了主机脚本（ddns / funnel-keep / v6-firewall）时不需要重建 jar、不需要 recreate**，scp + chmod + 手动跑一次即可。
 
 ### 4.3 关键配置项（`gateway/.env`，改完必须 recreate 才生效）
 ```
-INGRESS_DIRECT_URL=https://j3160-x7k2m9.dns.army:8443
-INGRESS_FUNNEL_BASE=https://n1-ha.tailbd9532.ts.net
+INGRESS_DIRECT_URL=https://<直连域名>:8443
+INGRESS_FUNNEL_BASE=https://<Funnel域名>
 INGRESS_FUNNEL_HOST_SUFFIX=.ts.net
 INGRESS_REDIRECT_ENABLED=true
 INGRESS_HEALTH_IFACE=enp2s0

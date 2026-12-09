@@ -31,12 +31,12 @@ echo -n "health="; curl -s -o /dev/null -w '%{http_code}' -m 10 http://127.0.0.1
 
 echo "=== 路径矩阵 ==="
 for u in / /app /app/ /app/index.html /app/assets/index-BSmaQKwM.js /app/api/auth/status /app/api/admin/host-status /api/admin/host-status; do
-  code=$(curl -s -o /dev/null -w '%{http_code}' -m 15 "http://192.168.31.164:8090$u")
+  code=$(curl -s -o /dev/null -w '%{http_code}' -m 15 "http://<主机SSH_IP>:8090$u")
   echo "  $u -> $code"
 done
 
 echo "=== 触发一次 /app/ 后抓 security TRACE ==="
-curl -s -o /dev/null -m 15 "http://192.168.31.164:8090/app/"
+curl -s -o /dev/null -m 15 "http://<主机SSH_IP>:8090/app/"
 sleep 2
 docker logs --since 90s smart-home-gateway 2>&1 | grep -i -E 'security|authoriz|denied|/app' | tail -40
 exit 0

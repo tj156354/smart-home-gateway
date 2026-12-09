@@ -1,6 +1,6 @@
 #!/bin/bash
 # 只读诊断 2：确认容器 DNS 空文件的波及范围 + Tailscale/Funnel 现状（步骤 D1 发现）
-# 用法：printf '%s\n' "$PW" | ssh TJ@192.168.31.164 'sudo -S -p "" bash /tmp/diag-dns-ts.sh'
+# 用法：printf '%s\n' "$PW" | ssh TJ@<主机SSH_IP> 'sudo -S -p "" bash /tmp/diag-dns-ts.sh'
 set -u
 
 echo "=== host resolv.conf ==="

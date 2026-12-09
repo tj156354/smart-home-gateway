@@ -61,7 +61,7 @@ ip6tables -t mangle -L MSSCLAMP6 -n 2>/dev/null | sed 's/^/  /'
 echo "### 公网域名解析（DoH）"
 for t in AAAA A; do
   printf '  %s: ' "$t"
-  curl -s -m 10 -H 'Accept: application/dns-json' "https://dns.alidns.com/resolve?name=j3160-x7k2m9.dns.army&type=$t" | tr -d ' \n' | sed 's/.*"Answer"://'; echo
+  curl -s -m 10 -H 'Accept: application/dns-json' "https://dns.alidns.com/resolve?name=<直连域名>&type=$t" | tr -d ' \n' | sed 's/.*"Answer"://'; echo
 done
 
 echo "### ddns 日志尾部"

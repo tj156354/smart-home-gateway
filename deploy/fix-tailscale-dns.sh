@@ -40,11 +40,11 @@ echo "=== 再查 funnel status ==="
 docker exec tailscale tailscale funnel status 2>&1
 
 echo "=== 外网入口实测 ==="
-echo -n "funnel_nav=";  curl -s -o /dev/null -w '%{http_code}' -m 25 https://n1-ha.tailbd9532.ts.net/app/ ; echo
-echo -n "funnel_root="; curl -s -o /dev/null -w '%{http_code}' -m 25 https://n1-ha.tailbd9532.ts.net/ ; echo
-echo -n "funnel_apk=";  curl -s -o /dev/null -w '%{http_code}' -m 25 https://n1-ha.tailbd9532.ts.net/apk/ ; echo
-echo -n "direct_nav=";  curl -s -o /dev/null -w '%{http_code}' -m 25 -6 -k https://j3160-x7k2m9.dns.army:8443/app/ ; echo
-echo -n "lan_nav=";     curl -s -o /dev/null -w '%{http_code}' -m 15 http://192.168.31.164:8090/app/ ; echo
+echo -n "funnel_nav=";  curl -s -o /dev/null -w '%{http_code}' -m 25 https://<Funnel域名>/app/ ; echo
+echo -n "funnel_root="; curl -s -o /dev/null -w '%{http_code}' -m 25 https://<Funnel域名>/ ; echo
+echo -n "funnel_apk=";  curl -s -o /dev/null -w '%{http_code}' -m 25 https://<Funnel域名>/apk/ ; echo
+echo -n "direct_nav=";  curl -s -o /dev/null -w '%{http_code}' -m 25 -6 -k https://<直连域名>:8443/app/ ; echo
+echo -n "lan_nav=";     curl -s -o /dev/null -w '%{http_code}' -m 15 http://<主机SSH_IP>:8090/app/ ; echo
 
 echo "=== 网关健康门控最新日志 ==="
 docker logs --since 3m smart-home-gateway 2>&1 | grep -i -E 'ingress|direct-path' | tail -5

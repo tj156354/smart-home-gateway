@@ -14,9 +14,9 @@ ip -6 route show default || true
 
 nmcli con mod "$CON" \
   ipv4.method manual \
-  ipv4.addresses 192.168.31.208/24 \
-  ipv4.gateway 192.168.31.1 \
-  ipv4.dns 192.168.31.1 \
+  ipv4.addresses <WiFi备份IP>/24 \
+  ipv4.gateway <路由网关IP> \
+  ipv4.dns <路由网关IP> \
   ipv4.route-metric 600 \
   ipv6.route-metric 600 \
   connection.autoconnect yes
