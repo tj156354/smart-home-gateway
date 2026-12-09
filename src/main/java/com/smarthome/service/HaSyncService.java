@@ -140,6 +140,12 @@ public class HaSyncService {
         if (entityId.isBlank()) return null;
         HaEntity entity = entities.findById(entityId).orElseGet(HaEntity::new);
         boolean created = entity.getEntityId() == null;
+        Instant incomingTime = parseHaTime(state.path("last_updated").asText(null));
+        // 全量同步快照可能比 WebSocket 实时推送旧：丢弃过期快照，防止旧状态覆盖新状态
+        if (!created && incomingTime != null && entity.getLastUpdated() != null
+                && incomingTime.isBefore(entity.getLastUpdated())) {
+            return entity;
+        }
         String oldState = entity.getState();
         entity.setEntityId(entityId);
         entity.setDomain(domainOf(entityId));
@@ -151,13 +157,22 @@ public class HaSyncService {
         entity.setState(state.path("state").asText("unknown"));
         entity.setAvailable(!"unavailable".equals(entity.getState()) && !"unknown".equals(entity.getState()));
         entity.setAttributesJson(attributes.isMissingNode() ? "{}" : attributes.toString());
-        entity.setLastUpdated(Instant.now());
+        entity.setLastUpdated(incomingTime != null ? incomingTime : Instant.now());
         entity = entities.save(entity);
         if (broadcast) {
             broadcaster.broadcast("ha_state", entity);
             automations.onHaState(entityId, oldState, entity.getState(), attributes);
         }
         return entity;
+    }
+
+    private static Instant parseHaTime(String value) {
+        if (value == null || value.isBlank()) return null;
+        try {
+            return java.time.OffsetDateTime.parse(value).toInstant();
+        } catch (java.time.format.DateTimeParseException e) {
+            return null;
+        }
     }
 
     public Instant getLastSync() { return lastSync; }

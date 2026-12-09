@@ -98,7 +98,7 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health,info,loggers
   endpoint:
     health:
       show-details: never
@@ -123,10 +123,11 @@ mqtt:
   client-id: ${MQTT_CLIENT_ID:smart-home-gateway}
   topic-prefix: ${MQTT_TOPIC_PREFIX:zigbee2mqtt}
 
-# 日志配置
+# 日志配置：生产默认 INFO；临时排障可用环境变量 LOG_LEVEL_APP=DEBUG 覆盖，
+# 或登录后 POST /actuator/loggers/com.smarthome {"configuredLevel":"DEBUG"} 运行时调级（重启失效）
 logging:
   level:
-    com.smarthome: DEBUG
+    com.smarthome: ${LOG_LEVEL_APP:INFO}
     org.springframework.integration.mqtt: INFO
   pattern:
     console: "%d{HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n"
