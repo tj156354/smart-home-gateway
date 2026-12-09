@@ -23,13 +23,11 @@ log() {
   tail -n 400 "$LOG" >"$LOG.tmp" && mv "$LOG.tmp" "$LOG"
 }
 
-# 期望配置（与 2026-11-13 抓取的黄金配置一致，压缩掉空白后做子串比对）
+# 期望配置（/apk/ 已于 2026-12-09 移除：8091 分发服务已下线，APK 下载走网关 /download/）
 P_ROOT='http://127.0.0.1:8123'
-P_APK='http://127.0.0.1:8091'
 P_APP='http://127.0.0.1:8090'
 
 EXPECT_ROOT='"/":{"Proxy":"http://127.0.0.1:8123"}'
-EXPECT_APK='"/apk/":{"Proxy":"http://127.0.0.1:8091"}'
 EXPECT_APP='"/app/":{"Proxy":"http://127.0.0.1:8090"}'
 
 if ! docker ps --format '{{.Names}}' | grep -qx tailscale; then
@@ -49,14 +47,12 @@ FLAT=$(printf '%s' "$STATUS" | tr -d ' \n\t\r')
 
 MISS=""
 case "$FLAT" in *"$EXPECT_ROOT"*) ;; *) MISS="$MISS /=$P_ROOT";; esac
-case "$FLAT" in *"$EXPECT_APK"*)  ;; *) MISS="$MISS /apk/=$P_APK";; esac
 case "$FLAT" in *"$EXPECT_APP"*)  ;; *) MISS="$MISS /app/=$P_APP";; esac
 case "$FLAT" in *'"AllowFunnel":{'*true*'}'*) ;; *) MISS="$MISS AllowFunnel";; esac
 case "$FLAT" in *'"TCP":{"443":{"HTTPS":true}'*) ;; *) MISS="$MISS TCP443";; esac
 
 assert_funnel() {
   $TS_BIN funnel --bg --yes --https=443 --set-path=/     "$P_ROOT" >>"$LOG" 2>&1
-  $TS_BIN funnel --bg --yes --https=443 --set-path=/apk/ "$P_APK"  >>"$LOG" 2>&1
   $TS_BIN funnel --bg --yes --https=443 --set-path=/app/ "$P_APP"  >>"$LOG" 2>&1
 }
 
@@ -67,7 +63,6 @@ if [ -n "$MISS" ]; then
   AFTER=$($TS_BIN serve status --json 2>&1 | tr -d ' \n\t\r')
   STILL=""
   case "$AFTER" in *"$EXPECT_ROOT"*) ;; *) STILL="$STILL /";; esac
-  case "$AFTER" in *"$EXPECT_APK"*)  ;; *) STILL="$STILL /apk/";; esac
   case "$AFTER" in *"$EXPECT_APP"*)  ;; *) STILL="$STILL /app/";; esac
   case "$AFTER" in *'"AllowFunnel":{'*true*'}'*) ;; *) STILL="$STILL AllowFunnel";; esac
   if [ -n "$STILL" ]; then
@@ -83,7 +78,7 @@ elif [ "${FORCE:-0}" = "1" ]; then
   sleep 3
   AFTER=$($TS_BIN serve status --json 2>&1 | tr -d ' \n\t\r')
   case "$AFTER" in
-    *"$EXPECT_ROOT"*"$EXPECT_APK"*"$EXPECT_APP"*)
+    *"$EXPECT_ROOT"*"$EXPECT_APP"*)
       case "$AFTER" in *'"AllowFunnel":{'*true*'}'*) log "OK drill passed: funnel intact after re-assert"; CUR=OK;;
         *) log "ERR drill: AllowFunnel lost after re-assert"; CUR=ERR;; esac ;;
     *) log "ERR drill: handler set changed after re-assert"; CUR=ERR ;;
@@ -117,7 +112,7 @@ fi
 # 仅在状态变化时写 OK 行，避免每 10 分钟刷一条噪音
 PREV=$(cat "$STATE" 2>/dev/null || echo "")
 if [ "$CUR" != "$PREV" ]; then
-  [ "$CUR" = "OK" ] && log "OK funnel config intact, handlers=/ /apk/ /app/, keyExpiry=$EXP"
+  [ "$CUR" = "OK" ] && log "OK funnel config intact, handlers=/ /app/, keyExpiry=$EXP"
   echo "$CUR" >"$STATE"
 fi
 

@@ -1,5 +1,6 @@
 #!/bin/bash
-# 向 dynv6 上报 J3160 当前稳定 IPv6 GUA + 公网 IPv4（PD 前缀随光猫/路由重启轮换，必须动态上报）
+# 向 dynv6 上报 J3160 当前稳定 IPv6 GUA（PD 前缀随光猫/路由重启轮换，必须动态上报）
+# 不上报 IPv4：家宽无公网 IPv4，ipv4=auto 只会换来 Status=2 噪音
 # token: /vol1/smarthome/secrets/dynv6.token (chmod 600)；cron: TJ 用户每 5 分钟
 set -u
 # 多接口 failover：按 IFACES 顺序（有线优先）取第一个稳定 GUA，拔线/无线接管后一个 cron 周期内自愈
@@ -28,7 +29,7 @@ if [ -z "$V6" ]; then
 fi
 
 TOKEN=$(cat "$TOKEN_FILE")
-URL="https://dynv6.com/api/update?zone=$ZONE&token=$TOKEN&ipv6=$V6&ipv4=auto"
+URL="https://dynv6.com/api/update?zone=$ZONE&token=$TOKEN&ipv6=$V6"
 # RC 必须在 curl 之后立刻取：$(date ...) 这类命令替换会把 $? 重置成 0，导致失败被记成成功
 RESP=$(curl -fsS -m 30 "$URL" 2>&1)
 RC=$?
