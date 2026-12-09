@@ -1,0 +1,13 @@
+[Unit]
+Description=Cap turbo and disable deep C-states (Braswell silent-freeze mitigation)
+DefaultDependencies=no
+After=local-fs.target
+Before=docker.service sysinit.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/cpu-calm.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=sysinit.target
