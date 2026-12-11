@@ -37,7 +37,6 @@ public class HaEntity {
     @Column(length = 255)
     private String state;
 
-    @Lob
     @Column(columnDefinition = "TEXT")
     private String attributesJson = "{}";
 

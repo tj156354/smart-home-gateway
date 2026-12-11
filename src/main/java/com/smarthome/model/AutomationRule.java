@@ -32,7 +32,6 @@ public class AutomationRule {
     @Column(name = "trigger_type", nullable = false, length = 20)
     private AutomationTriggerType triggerType;
 
-    @Lob
     @Column(nullable = false, columnDefinition = "TEXT")
     private String triggerConfigJson = "{}";
 
@@ -40,11 +39,9 @@ public class AutomationRule {
     @Column(nullable = false, length = 20)
     private AutomationExecutionMode executionMode = AutomationExecutionMode.SEQUENTIAL;
 
-    @Lob
     @Column(nullable = false, columnDefinition = "TEXT")
     private String conditionsJson = "[]";
 
-    @Lob
     @Column(nullable = false, columnDefinition = "TEXT")
     private String actionsJson = "[]";
 

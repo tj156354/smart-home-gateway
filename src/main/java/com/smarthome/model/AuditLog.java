@@ -26,7 +26,6 @@ public class AuditLog {
     @Column(length = 255)
     private String target;
 
-    @Lob
     @Column(columnDefinition = "TEXT")
     private String detail;
 

@@ -31,7 +31,6 @@ public class AutomationExecution {
     @Column(nullable = false, length = 20)
     private String status;
 
-    @Lob
     @Column(columnDefinition = "TEXT")
     private String detail;
 

@@ -80,6 +80,12 @@
             <scope>runtime</scope>
         </dependency>
 
+        <!-- Flyway：schema 变更只走 db/migration 脚本，Hibernate 侧改为 validate 不再隐式改表 -->
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-core</artifactId>
+        </dependency>
+
         <!-- 相册索引库：主机侧嵌入式 SQLite（纯 C 原生库，无 AVX 依赖，J3160 可用；
              后续 Python ML 侧车可用内置 sqlite3 直接读写同一库，跨语言零桥接） -->
         <dependency>
