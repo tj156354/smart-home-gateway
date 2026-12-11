@@ -176,6 +176,33 @@ class AlbumStoreTest {
         assertThat(store.getPhoto("盘/b.jpg").place()).isEqualTo("咸阳市");
     }
 
+    // ===== 语义嵌入向量 =====
+
+    @Test
+    void embeddingRoundTripAndMissingList() {
+        store.upsertPhoto(row("盘/a.jpg", "盘", 1, 1, 1L, null, -1));
+        store.upsertPhoto(row("盘/b.jpg", "盘", 1, 1, 2L, null, -1));
+        assertThat(store.relsMissingEmbedding()).containsExactlyInAnyOrder("盘/a.jpg", "盘/b.jpg");
+        byte[] blob = PhotoEmbedService.toBytes(new float[]{0.5f, -0.25f});
+        store.updateEmbedding("盘/a.jpg", blob);
+        assertThat(store.allEmbeddings()).containsOnlyKeys("盘/a.jpg");
+        assertThat(store.allEmbeddings().get("盘/a.jpg")).isEqualTo(blob);
+        assertThat(store.relsMissingEmbedding()).containsExactly("盘/b.jpg");
+    }
+
+    @Test
+    void embeddingSurvivesUnchangedReindexButClearsOnContentChange() {
+        store.upsertPhoto(row("盘/a.jpg", "盘", 100, 1000, 1L, null, -1));
+        store.updateEmbedding("盘/a.jpg", PhotoEmbedService.toBytes(new float[]{1f, 0f}));
+        // 内容未变（size+mtime 相同）的重索引保留向量
+        store.upsertPhoto(row("盘/a.jpg", "盘", 100, 1000, 2L, null, -1));
+        assertThat(store.allEmbeddings()).containsKey("盘/a.jpg");
+        // 内容变了（size/mtime 不同）→ 旧向量失效清空，待回填重算
+        store.upsertPhoto(row("盘/a.jpg", "盘", 200, 2000, 3L, null, -1));
+        assertThat(store.allEmbeddings()).isEmpty();
+        assertThat(store.relsMissingEmbedding()).containsExactly("盘/a.jpg");
+    }
+
     @Test
     void migratesLegacyDatabaseMissingPlaceSource() throws Exception {
         Path db = temp.resolve("legacy.db");

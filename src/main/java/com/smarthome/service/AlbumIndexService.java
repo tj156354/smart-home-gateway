@@ -34,7 +34,8 @@ import java.util.function.Predicate;
  * 相册索引器：夜间每日一次全量增量扫描 + 白天文件变更事件即时增量，单线程串行避免争抢主机 CPU/磁盘。
  * 增量判据 (rel,size,mtime)：未变跳过、新增/改动重算 dHash+GPS+地点+拍摄时间、消失删除（仅在线盘，离线盘行保留）。
  * 天然断点续跑：逐文件幂等 upsert + 增量跳过，中断后下次扫描自动补齐，无需显式检查点。
- * 相似分组用 PhotoHash.group（MIH 分带 + 并查集）夜间重聚类，避免 O(n²)。
+ * 相似分组双体系合并：PhotoHash.group（dHash 汉明，MIH 分带）抓近似重复 +
+ * PhotoEmbedService.group（CLIP 语义余弦）抓同场景不同构图，任一体系同组即连通；模型缺失时降级为仅 dHash。
  * 索引为系统后台作业，不带 SecurityContext，索引全部图片；可见性在查询时按当前用户 accessFilter 过滤。
  */
 @Service
@@ -46,7 +47,10 @@ public class AlbumIndexService {
     private final FileBrowserService fs;
     private final AlbumStore store;
     private final GeoCoder geo;
+    private final PhotoEmbedService embedder;
     private final int similarThreshold;
+    private final double semanticThreshold;
+    private final int embedBackfillLimit;
     private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "album-index");
         t.setDaemon(true);
@@ -55,12 +59,17 @@ public class AlbumIndexService {
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicBoolean fullPending = new AtomicBoolean(false);
 
-    public AlbumIndexService(FileBrowserService fs, AlbumStore store, GeoCoder geo,
-                             @Value("${album.similar-threshold:10}") int similarThreshold) {
+    public AlbumIndexService(FileBrowserService fs, AlbumStore store, GeoCoder geo, PhotoEmbedService embedder,
+                             @Value("${album.similar-threshold:10}") int similarThreshold,
+                             @Value("${album.semantic-threshold:0.88}") double semanticThreshold,
+                             @Value("${album.embed-backfill-limit:2000}") int embedBackfillLimit) {
         this.fs = fs;
         this.store = store;
         this.geo = geo;
+        this.embedder = embedder;
         this.similarThreshold = similarThreshold;
+        this.semanticThreshold = semanticThreshold;
+        this.embedBackfillLimit = embedBackfillLimit;
     }
 
     @jakarta.annotation.PostConstruct
@@ -195,11 +204,12 @@ public class AlbumIndexService {
                 gone.add(row.rel());
             }
             store.deletePhotos(gone);
+            int filled = backfillEmbeddings(online);
             regroupSimilar();
             reconcileThumbs(seen, online);
             store.setMeta("last_run", String.valueOf(System.currentTimeMillis()));
-            log.info("相册全量索引完成：新增/更新 {}，删除 {}，库内 {} 张，耗时 {}ms",
-                    added[0], gone.size(), store.photoCount(), System.currentTimeMillis() - start);
+            log.info("相册全量索引完成：新增/更新 {}，删除 {}，向量回填 {}，库内 {} 张，耗时 {}ms",
+                    added[0], gone.size(), filled, store.photoCount(), System.currentTimeMillis() - start);
         } finally {
             running.set(false);
         }
@@ -210,6 +220,7 @@ public class AlbumIndexService {
         Double lat = null, lon = null;
         String place = null;
         long phash = 0;
+        byte[] embedding = null;
         try (InputStream in = Files.newInputStream(path)) {
             byte[] head = in.readNBytes(ExifGps.SCAN_BYTES);
             capture = ExifCapture.captureMillis(head);
@@ -223,10 +234,13 @@ public class AlbumIndexService {
             // 头部读取失败按无 EXIF 处理，仍尝试算指纹
         }
         try {
-            BufferedImage img = FileBrowserService.decodeScaled(path, 320);
+            // 语义模型启用时解码到 512（短边≥256 保证裁剪质量），否则维持 320 只算 dHash
+            BufferedImage img = FileBrowserService.decodeScaled(path, embedder.enabled() ? 512 : 320);
             if (img != null) {
                 phash = PhotoHash.dHash(img);
+                float[] vec = embedder.embed(img);
                 img.flush();
+                if (vec != null) embedding = PhotoEmbedService.toBytes(vec);
             }
         } catch (IOException | RuntimeException ignored) {
             // 解码失败（HEIC/损坏）指纹记 0，不参与相似分组
@@ -234,6 +248,42 @@ public class AlbumIndexService {
         store.upsertPhoto(new PhotoRow(rel, drive, path.getFileName().toString(), size, mtime, "image",
                 phash, lat, lon, place, capture, -1, "ok", System.currentTimeMillis()),
                 place == null ? null : "gps");
+        if (embedding != null) store.updateEmbedding(rel, embedding);
+    }
+
+    /**
+     * 存量照片语义向量回填：每轮上限 embedBackfillLimit 张（默认 2000，约 20–40 分钟），
+     * 分几晚跑完，避免一次性长负载压垮弱供电主机；每张之间 sleep 200ms 削峰。
+     * 只处理在线盘；解码失败（HEIC 等）跳过，下轮再试。
+     */
+    private int backfillEmbeddings(Set<String> online) {
+        if (!embedder.enabled()) return 0;
+        long start = System.currentTimeMillis();
+        int done = 0;
+        for (String rel : store.relsMissingEmbedding()) {
+            if (done >= embedBackfillLimit) break;
+            if (online != null && !online.contains(FileBrowserService.driveOf(rel))) continue;
+            try {
+                Path path = fs.resolve(rel);
+                if (!Files.isRegularFile(path)) continue;
+                BufferedImage img = FileBrowserService.decodeScaled(path, 512);
+                if (img == null) continue;
+                float[] vec = embedder.embed(img);
+                img.flush();
+                if (vec != null) {
+                    store.updateEmbedding(rel, PhotoEmbedService.toBytes(vec));
+                    done++;
+                }
+                Thread.sleep(200);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                break;
+            } catch (IOException | RuntimeException ignored) {
+                // 单张失败不影响其余
+            }
+        }
+        if (done > 0) log.info("语义向量回填 {} 张，耗时 {}ms", done, System.currentTimeMillis() - start);
+        return done;
     }
 
     private void regroupSimilar() {
@@ -241,6 +291,19 @@ public class AlbumIndexService {
         long[] hashes = new long[rows.size()];
         for (int i = 0; i < rows.size(); i++) hashes[i] = rows.get(i).phash();
         int[] labels = PhotoHash.group(hashes, similarThreshold);
+        Map<String, byte[]> embeddings = store.allEmbeddings();
+        if (!embeddings.isEmpty()) {
+            float[][] vectors = new float[rows.size()][];
+            for (int i = 0; i < rows.size(); i++) {
+                byte[] blob = embeddings.get(rows.get(i).rel());
+                if (blob != null) vectors[i] = PhotoEmbedService.toFloats(blob);
+            }
+            long t0 = System.currentTimeMillis();
+            int[] semantic = PhotoEmbedService.group(vectors, semanticThreshold);
+            labels = PhotoEmbedService.merge(labels, semantic);
+            log.info("语义重聚类完成：{} 张有向量，阈值 {}，耗时 {}ms",
+                    embeddings.size(), semanticThreshold, System.currentTimeMillis() - t0);
+        }
         Map<String, Integer> updates = new HashMap<>();
         for (int i = 0; i < rows.size(); i++) updates.put(rows.get(i).rel(), labels[i]);
         store.updateSimilarGroups(updates);

@@ -35,7 +35,7 @@ class AlbumIndexServiceTest {
         Files.createDirectories(root);
         fs = new FileBrowserService(root.toString(), false);
         store = new AlbumStore(temp.resolve("album.db"));
-        album = new AlbumIndexService(fs, store, new GeoCoder(150), 10);
+        album = new AlbumIndexService(fs, store, new GeoCoder(150), new PhotoEmbedService(""), 10, 0.88, 2000);
     }
 
     @AfterEach

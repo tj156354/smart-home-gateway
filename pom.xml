@@ -88,6 +88,14 @@
             <version>3.46.1.0</version>
         </dependency>
 
+        <!-- ONNX Runtime：语义相似图像嵌入（MobileCLIP2-S0 visual 编码器）。
+             1.17.3 已在 J3160（Braswell 无 AVX）容器内探针实测通过，无 SIGILL -->
+        <dependency>
+            <groupId>com.microsoft.onnxruntime</groupId>
+            <artifactId>onnxruntime</artifactId>
+            <version>1.17.3</version>
+        </dependency>
+
         <!-- Eclipse Paho MQTT Client -->
         <dependency>
             <groupId>org.eclipse.paho</groupId>

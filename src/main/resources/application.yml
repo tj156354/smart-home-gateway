@@ -84,6 +84,13 @@ album:
   index-cron: ${ALBUM_INDEX_CRON:0 0 2 * * *}
   # 相似判定：dHash 汉明距离阈值，≤ 此值视为同一组（近似重复/连拍/同图不同压缩）
   similar-threshold: ${ALBUM_SIMILAR_THRESHOLD:10}
+  # 语义相似：MobileCLIP2-S0 visual ONNX 模型路径（需同目录外置权重 visual.onnx.data）。
+  # 文件不存在则整体降级为仅 dHash 分组；生产模型放主机 gateway/config/ml/（容器 /app/config/ml/）
+  embed-model: ${ALBUM_EMBED_MODEL:/app/config/ml/visual.onnx}
+  # 语义判定：L2 归一化嵌入余弦相似度阈值，≥ 此值视为同一组（同场景不同构图）
+  semantic-threshold: ${ALBUM_SEMANTIC_THRESHOLD:0.88}
+  # 存量向量回填每轮上限（张）：分几晚跑完，避免长负载压垮弱供电主机
+  embed-backfill-limit: ${ALBUM_EMBED_BACKFILL_LIMIT:2000}
   # 离线逆地理最近城市最大半径（公里），超出归入「其他地点」，避免把远郊照片误标到遥远城市
   geocode-max-km: ${ALBUM_GEOCODE_MAX_KM:150}
 
