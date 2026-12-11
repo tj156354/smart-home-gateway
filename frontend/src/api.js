@@ -148,6 +148,12 @@ export const fsAlbumPersonRename = payload => api('/api/fs/album/person/rename',
 export const fsAlbumPersonMerge = payload => api('/api/fs/album/person/merge', json('POST', payload))
 export const fsAlbumFaceReassign = payload => api('/api/fs/album/face/reassign', json('POST', payload))
 export const fsAlbumStatus = () => api('/api/fs/album/status')
+
+// 证件分类（人工标注样本 + 夜间线性探针预测）
+export const fsAlbumDocuments = () => api('/api/fs/album/documents')
+export const fsAlbumPhotosByDoc = doc => api(`/api/fs/album/photos?doc=${encodeURIComponent(doc)}`)
+export const fsAlbumDocTypes = () => api('/api/fs/album/doc/types')
+export const fsAlbumDocLabel = payload => api('/api/fs/album/doc/label', json('POST', payload))
 // 地点运营：「其他地点」按目录归集 + 人工批量指定地点（rels 或 dir 二选一，manual 来源重索引不覆盖）
 export const fsAlbumUnplaced = () => api('/api/fs/album/unplaced')
 export const fsAlbumAssignPlace = payload => api('/api/fs/album/place', json('POST', payload))
