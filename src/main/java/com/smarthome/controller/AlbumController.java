@@ -47,18 +47,44 @@ public class AlbumController {
         return album.persons();
     }
 
-    /** 按地点、相似组、场景或人物取照片：place / group / scene / person 四选一。 */
+    /** 按地点、相似组、场景、人物或证件类别取照片：place / group / scene / person / doc 五选一。 */
     @GetMapping("/photos")
     public List<AlbumIndexService.AlbumPhoto> photos(@RequestParam(required = false) String place,
                                                      @RequestParam(required = false) Integer group,
                                                      @RequestParam(required = false) String scene,
-                                                     @RequestParam(required = false) Integer person) {
+                                                     @RequestParam(required = false) Integer person,
+                                                     @RequestParam(required = false) String doc) {
         if (place != null) return album.photosByPlace(place);
         if (group != null) return album.photosByGroup(group);
         if (scene != null) return album.photosByScene(scene);
         if (person != null) return album.photosByPerson(person);
-        throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "需指定 place、group、scene 或 person");
+        if (doc != null) return album.photosByDoc(doc);
+        throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "需指定 place、group、scene、person 或 doc");
     }
+
+    /** 证件桶（人工标注 + 探针预测的合集，非证件不进桶）。 */
+    @GetMapping("/documents")
+    public List<AlbumIndexService.DocBucket> documents() {
+        return album.docBuckets();
+    }
+
+    /** 标注面板：全部证件类别与各类已标注样本数。 */
+    @GetMapping("/doc/types")
+    public List<AlbumIndexService.DocTypeInfo> docTypes() {
+        return album.docTypes();
+    }
+
+    /** 人工标注/取消标注：label 为空表示取消标注。 */
+    @PostMapping("/doc/label")
+    public Map<String, Object> labelDoc(@RequestBody DocLabelRequest request) {
+        if (request.rels() == null || request.rels().isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "rels 不能为空");
+        }
+        int updated = album.labelDoc(request.rels(), request.label());
+        return Map.of("updated", updated, "label", request.label() == null ? "" : request.label());
+    }
+
+    public record DocLabelRequest(List<String> rels, String label) {}
 
     @PostMapping("/person/rename")
     public Map<String, Object> renamePerson(@RequestBody RenameRequest request) {

@@ -36,7 +36,7 @@ class AlbumIndexServiceTest {
         fs = new FileBrowserService(root.toString(), false);
         store = new AlbumStore(temp.resolve("album.db"));
         album = new AlbumIndexService(fs, store, new GeoCoder(150), new PhotoEmbedService(""),
-                new SceneClassifier(""), new FaceService("", ""), 10, 0.88, 2000, 2000, 1500, 0.5);
+                new SceneClassifier(""), new FaceService("", ""), 10, 0.88, 2000, 2000, 1500, 0.5, 0.6);
     }
 
     @AfterEach
@@ -58,6 +58,12 @@ class AlbumIndexServiceTest {
         g.fillOval(w / 3, h / 3, w / 3, h / 3);
         g.dispose();
         return img;
+    }
+
+    private static float[] unit(int hot) {
+        float[] v = new float[512];
+        v[hot] = 1f;
+        return v;
     }
 
     private void writeJpg(Path target, BufferedImage img) throws IOException {
@@ -199,6 +205,51 @@ class AlbumIndexServiceTest {
         assertThat(album.photosByPerson(main))
                 .extracting(AlbumIndexService.AlbumPhoto::rel)
                 .containsExactlyInAnyOrder("p1.jpg", "p2.jpg");
+    }
+
+    @Test
+    void docProbeTrainsFromLabelsAndBuildsBuckets() throws Exception {
+        for (int i = 1; i <= 6; i++) writeJpg(root.resolve("d" + i + ".jpg"), smooth(200, 150, i));
+        writeJpg(root.resolve("extra.jpg"), smooth(200, 150, 7));
+        album.triggerReindex();
+        awaitIndex();
+
+        // 模型未启用不产向量：手工写向量模拟已回填。d1-d3 与 extra 同向（证件），d4-d6 正交（非证件）
+        for (int i = 1; i <= 3; i++) store.updateEmbedding("d" + i + ".jpg", PhotoEmbedService.toBytes(unit(0)));
+        store.updateEmbedding("extra.jpg", PhotoEmbedService.toBytes(unit(0)));
+        for (int i = 4; i <= 6; i++) store.updateEmbedding("d" + i + ".jpg", PhotoEmbedService.toBytes(unit(1)));
+
+        assertThat(album.labelDoc(List.of("d1.jpg", "d2.jpg", "d3.jpg"), "id_card")).isEqualTo(3);
+        assertThat(album.labelDoc(List.of("d4.jpg", "d5.jpg", "d6.jpg"), DocProbeService.NEGATIVE)).isEqualTo(3);
+        assertThat(album.labelDoc(List.of("d1.jpg"), "no_such_label")).isZero();
+
+        store.setMeta("last_run", null);
+        album.triggerReindex();
+        awaitIndex();
+
+        assertThat(store.loadDocModel()).isNotNull();
+        // extra 未标注但与证件样本同向 → 探针判为证件
+        assertThat(store.allDocTypes()).containsEntry("extra.jpg", "id_card");
+        assertThat(album.docBuckets()).singleElement().satisfies(bucket -> {
+            assertThat(bucket.doc()).isEqualTo("id_card");
+            assertThat(bucket.label()).isEqualTo("身份证");
+            assertThat(bucket.count()).isEqualTo(4);
+        });
+        assertThat(album.photosByDoc("id_card"))
+                .extracting(AlbumIndexService.AlbumPhoto::rel)
+                .containsExactlyInAnyOrder("d1.jpg", "d2.jpg", "d3.jpg", "extra.jpg");
+        assertThat(album.photosByDoc("passport")).isEmpty();
+        assertThat(album.docTypes()).anySatisfy(type -> {
+            assertThat(type.doc()).isEqualTo("id_card");
+            assertThat(type.samples()).isEqualTo(3);
+        });
+        // 取消标注：样本数减一，照片仍按模型预测留在桶里
+        assertThat(album.labelDoc(List.of("d1.jpg"), null)).isEqualTo(1);
+        assertThat(album.docTypes()).anySatisfy(type -> {
+            assertThat(type.doc()).isEqualTo("id_card");
+            assertThat(type.samples()).isEqualTo(2);
+        });
+        assertThat(album.photosByDoc("id_card")).extracting(AlbumIndexService.AlbumPhoto::rel).hasSize(4);
     }
 
     @Test

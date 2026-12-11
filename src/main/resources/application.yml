@@ -102,6 +102,8 @@ album:
   face-backfill-limit: ${ALBUM_FACE_BACKFILL_LIMIT:1500}
   # 人脸归属聚类：与人物质心余弦 ≥ 此值归入既有人物，否则新建未命名人物（宁拆勿错并，靠合并/纠错运营）
   face-cluster-threshold: ${ALBUM_FACE_CLUSTER_THRESHOLD:0.5}
+  # 证件线性探针：top-1 概率低于此值判为非证件（宁漏勿错）；样本由用户在相册里标注，夜间自动训练
+  doc-threshold: ${ALBUM_DOC_THRESHOLD:0.6}
   # 离线逆地理最近城市最大半径（公里），超出归入「其他地点」，避免把远郊照片误标到遥远城市
   geocode-max-km: ${ALBUM_GEOCODE_MAX_KM:150}
 

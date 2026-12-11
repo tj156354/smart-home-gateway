@@ -56,6 +56,7 @@ public class AlbumIndexService {
     private final int sceneBackfillLimit;
     private final int faceBackfillLimit;
     private final double faceClusterThreshold;
+    private final double docThreshold;
     private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "album-index");
         t.setDaemon(true);
@@ -71,7 +72,8 @@ public class AlbumIndexService {
                              @Value("${album.embed-backfill-limit:2000}") int embedBackfillLimit,
                              @Value("${album.scene-backfill-limit:2000}") int sceneBackfillLimit,
                              @Value("${album.face-backfill-limit:1500}") int faceBackfillLimit,
-                             @Value("${album.face-cluster-threshold:0.5}") double faceClusterThreshold) {
+                             @Value("${album.face-cluster-threshold:0.5}") double faceClusterThreshold,
+                             @Value("${album.doc-threshold:0.6}") double docThreshold) {
         this.fs = fs;
         this.store = store;
         this.geo = geo;
@@ -84,6 +86,7 @@ public class AlbumIndexService {
         this.sceneBackfillLimit = sceneBackfillLimit;
         this.faceBackfillLimit = faceBackfillLimit;
         this.faceClusterThreshold = faceClusterThreshold;
+        this.docThreshold = docThreshold;
     }
 
     @jakarta.annotation.PostConstruct
@@ -222,6 +225,7 @@ public class AlbumIndexService {
             int scenesFilled = backfillScenes(online);
             int facesFilled = backfillFaces(online);
             clusterFaces();
+            applyDocProbe();
             regroupSimilar();
             reconcileThumbs(seen, online);
             store.setMeta("last_run", String.valueOf(System.currentTimeMillis()));
@@ -651,6 +655,115 @@ public class AlbumIndexService {
         int updated = store.reassignFaces(personId, rels, target);
         store.cleanupEmptyPersons();
         return updated;
+    }
+
+    /**
+     * 证件线性探针：标注样本指纹变化时重训（样本没变不重训、不清预测），
+     * 随后对所有已算向量的照片回写预测（纯向量运算，不解码图片，秒级）。
+     * 样本不足（类别数 <2 或某类少于 MIN_PER_CLASS）时整体跳过，保留上一版模型结果。
+     */
+    private void applyDocProbe() {
+        List<AlbumStore.DocSample> samples = store.docSamples();
+        if (samples.isEmpty()) return;
+        List<DocProbeService.Sample> probeSamples = new ArrayList<>(samples.size());
+        StringBuilder fingerprintSource = new StringBuilder();
+        Set<String> classes = new HashSet<>();
+        for (AlbumStore.DocSample sample : samples) {
+            float[] vec = PhotoEmbedService.toFloats(sample.emb());
+            if (vec.length != PhotoEmbedService.DIM) continue;
+            probeSamples.add(new DocProbeService.Sample(vec, sample.label()));
+            classes.add(sample.label());
+            fingerprintSource.append(sample.rel()).append('=').append(sample.label()).append(';');
+        }
+        if (probeSamples.isEmpty()) return;
+        String fingerprint = Integer.toHexString(fingerprintSource.toString().hashCode());
+        AlbumStore.DocModelRow current = store.loadDocModel();
+        DocProbeService.Model model;
+        if (current != null && fingerprint.equals(current.fingerprint())) {
+            model = new DocProbeService.Model(current.labels(), current.weights(), current.bias(), current.samples());
+        } else {
+            model = DocProbeService.train(probeSamples, PhotoEmbedService.DIM);
+            if (model == null) {
+                log.info("证件探针样本不足（需 ≥2 类且每类 ≥{} 张，当前 {} 类 {} 张），跳过训练",
+                        DocProbeService.MIN_PER_CLASS, classes.size(), probeSamples.size());
+                return;
+            }
+            store.saveDocModel(new AlbumStore.DocModelRow(model.labels(), model.weights(), model.bias(),
+                    model.samples(), fingerprint, System.currentTimeMillis()));
+            store.clearDocTypes();
+            log.info("证件探针训练完成：{} 类 {} 张样本，训练集准确率 {}，阈值 {}",
+                    model.classes(), model.samples(),
+                    String.format("%.2f", DocProbeService.trainAccuracy(model, probeSamples, docThreshold)), docThreshold);
+        }
+        Map<String, DocProbeService.Prediction> predictions = new HashMap<>();
+        for (Map.Entry<String, byte[]> e : store.allEmbeddings().entrySet()) {
+            float[] vec = PhotoEmbedService.toFloats(e.getValue());
+            if (vec.length != PhotoEmbedService.DIM) continue;
+            predictions.put(e.getKey(), DocProbeService.predict(model, vec, docThreshold));
+        }
+        if (!predictions.isEmpty()) store.updateDocs(predictions);
+    }
+
+    // ===== 证件（人工标注 + 线性探针预测） =====
+
+    /** 证件桶：doc 为类别键，label 为中文名；非证件与未判定不进桶。 */
+    public record DocBucket(String doc, String label, int count, String coverRel) {}
+
+    /** 标注面板用：全部类别（含负类）与当前已标注样本数。 */
+    public record DocTypeInfo(String doc, String label, int samples) {}
+
+    /** 照片的有效证件类别：人工标注优先，其次模型预测；非证件与未判定返回 null。 */
+    private Map<String, String> effectiveDocTypes() {
+        Map<String, String> out = new HashMap<>(store.allDocTypes());
+        out.putAll(store.docLabels());
+        out.values().removeIf(DocProbeService.NEGATIVE::equals);
+        return out;
+    }
+
+    public List<DocBucket> docBuckets() {
+        Map<String, String> docOf = effectiveDocTypes();
+        Map<String, List<PhotoRow>> byDoc = new LinkedHashMap<>();
+        for (PhotoRow row : visiblePhotos()) {
+            String doc = docOf.get(row.rel());
+            if (doc == null) continue;
+            byDoc.computeIfAbsent(doc, k -> new ArrayList<>()).add(row);
+        }
+        List<DocBucket> out = new ArrayList<>(byDoc.size());
+        for (Map.Entry<String, List<PhotoRow>> e : byDoc.entrySet()) {
+            out.add(new DocBucket(e.getKey(), DocProbeService.zhLabel(e.getKey()), e.getValue().size(),
+                    cover(e.getValue()).rel()));
+        }
+        out.sort(Comparator.comparingInt(DocBucket::count).reversed());
+        return out;
+    }
+
+    public List<AlbumPhoto> photosByDoc(String doc) {
+        Map<String, String> docOf = effectiveDocTypes();
+        List<PhotoRow> rows = new ArrayList<>();
+        for (PhotoRow row : visiblePhotos()) {
+            if (doc.equals(docOf.get(row.rel()))) rows.add(row);
+        }
+        rows.sort(Comparator.comparingLong((PhotoRow r) -> r.capture() > 0 ? r.capture() : r.mtime()).reversed());
+        List<AlbumPhoto> out = new ArrayList<>(rows.size());
+        for (PhotoRow row : rows) out.add(toView(row, fs));
+        return out;
+    }
+
+    /** 人工标注/取消标注（label 为空=取消标注）。未知类别返回 0。@return 受影响行数 */
+    public int labelDoc(List<String> rels, String label) {
+        if (rels == null || rels.isEmpty()) return 0;
+        String normalized = label == null || label.isBlank() ? null : label.trim();
+        if (normalized != null && !DocProbeService.isKnown(normalized)) return 0;
+        return store.setDocLabels(rels, normalized);
+    }
+
+    public List<DocTypeInfo> docTypes() {
+        Map<String, Integer> counts = store.docLabelCounts();
+        List<DocTypeInfo> out = new ArrayList<>();
+        for (String key : DocProbeService.labels()) {
+            out.add(new DocTypeInfo(key, DocProbeService.zhLabel(key), counts.getOrDefault(key, 0)));
+        }
+        return out;
     }
 
     public AlbumStatus status() {

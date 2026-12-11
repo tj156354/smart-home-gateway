@@ -83,7 +83,23 @@ public class AlbumStore {
             ensureColumn("photo", "scene_score", "REAL");
             // 老库升级：faces_at = 人脸扫描完成时间戳，NULL=未扫（区分「扫过无脸」与「没扫过」）
             ensureColumn("photo", "faces_at", "INTEGER");
+            // 老库升级：doc_type = 证件探针预测类别（none=非证件），doc_score = top-1 概率
+            ensureColumn("photo", "doc_type", "TEXT");
+            ensureColumn("photo", "doc_score", "REAL");
             st.execute("CREATE INDEX IF NOT EXISTS idx_photo_scene ON photo(scene)");
+            st.execute("CREATE INDEX IF NOT EXISTS idx_photo_doc ON photo(doc_type)");
+            // 证件人工标注（训练样本，预测时优先级高于模型输出）
+            st.execute("""
+                    CREATE TABLE IF NOT EXISTS doc_label(
+                      rel TEXT PRIMARY KEY, label TEXT NOT NULL, at INTEGER NOT NULL)
+                    """);
+            // 证件线性探针权重（单行表）：labels 逗号分隔，weights/bias 为小端 float32 BLOB
+            st.execute("""
+                    CREATE TABLE IF NOT EXISTS doc_model(
+                      id INTEGER PRIMARY KEY CHECK(id=1), labels TEXT NOT NULL, weights BLOB NOT NULL,
+                      bias BLOB NOT NULL, samples INTEGER NOT NULL, fingerprint TEXT NOT NULL,
+                      trained_at INTEGER NOT NULL)
+                    """);
             st.execute("""
                     CREATE TABLE IF NOT EXISTS face(
                       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -160,7 +176,9 @@ public class AlbumStore {
                   emb=CASE WHEN photo.size=excluded.size AND photo.mtime=excluded.mtime THEN photo.emb ELSE NULL END,
                   scene=CASE WHEN photo.size=excluded.size AND photo.mtime=excluded.mtime THEN photo.scene ELSE NULL END,
                   scene_score=CASE WHEN photo.size=excluded.size AND photo.mtime=excluded.mtime THEN photo.scene_score ELSE NULL END,
-                  faces_at=CASE WHEN photo.size=excluded.size AND photo.mtime=excluded.mtime THEN photo.faces_at ELSE NULL END
+                  faces_at=CASE WHEN photo.size=excluded.size AND photo.mtime=excluded.mtime THEN photo.faces_at ELSE NULL END,
+                  doc_type=CASE WHEN photo.size=excluded.size AND photo.mtime=excluded.mtime THEN photo.doc_type ELSE NULL END,
+                  doc_score=CASE WHEN photo.size=excluded.size AND photo.mtime=excluded.mtime THEN photo.doc_score ELSE NULL END
                 """;
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, r.rel());
@@ -248,6 +266,7 @@ public class AlbumStore {
         } catch (SQLException ignored) {
         }
         deleteFaces(rel);
+        deleteDocLabels(List.of(rel));
     }
 
     public synchronized void deletePhotos(Collection<String> rels) {
@@ -262,6 +281,7 @@ public class AlbumStore {
             ps.executeBatch();
         } catch (SQLException ignored) {
         }
+        deleteDocLabels(rels);
     }
 
     /** 移动/改名：内容不变只换键，保留已算好的 phash/GPS/地点/分组，避免重算。 */
@@ -277,6 +297,12 @@ public class AlbumStore {
         } catch (SQLException ignored) {
         }
         try (PreparedStatement ps = conn.prepareStatement("UPDATE face SET rel=? WHERE rel=?")) {
+            ps.setString(1, newRel);
+            ps.setString(2, oldRel);
+            ps.executeUpdate();
+        } catch (SQLException ignored) {
+        }
+        try (PreparedStatement ps = conn.prepareStatement("UPDATE doc_label SET rel=? WHERE rel=?")) {
             ps.setString(1, newRel);
             ps.setString(2, oldRel);
             ps.executeUpdate();
@@ -299,6 +325,12 @@ public class AlbumStore {
             ps.executeUpdate();
         } catch (SQLException ignored) {
         }
+        try (PreparedStatement ps = conn.prepareStatement("DELETE FROM doc_label WHERE rel=? OR rel LIKE ? || '/%'")) {
+            ps.setString(1, rel);
+            ps.setString(2, rel);
+            ps.executeUpdate();
+        } catch (SQLException ignored) {
+        }
     }
 
     /** 移动文件夹：精确键改名 + 后代键按前缀整体迁移（保留 phash/GPS/分组），drive 统一改为新盘。 */
@@ -316,6 +348,14 @@ public class AlbumStore {
         }
         try (PreparedStatement ps = conn.prepareStatement(
                 "UPDATE face SET rel=? || substr(rel, ?) WHERE rel LIKE ? || '/%'")) {
+            ps.setString(1, newRel);
+            ps.setInt(2, oldRel.length() + 1);
+            ps.setString(3, oldRel);
+            ps.executeUpdate();
+        } catch (SQLException ignored) {
+        }
+        try (PreparedStatement ps = conn.prepareStatement(
+                "UPDATE doc_label SET rel=? || substr(rel, ?) WHERE rel LIKE ? || '/%'")) {
             ps.setString(1, newRel);
             ps.setInt(2, oldRel.length() + 1);
             ps.setString(3, oldRel);
@@ -702,6 +742,187 @@ public class AlbumStore {
         } catch (SQLException ex) {
             log.warn("清理空人物失败：{}", ex.getMessage());
         }
+    }
+
+    // ===== 证件分类（人工标注 + 线性探针） =====
+
+    public record DocSample(String rel, String label, byte[] emb) {}
+
+    public record DocModelRow(List<String> labels, float[][] weights, float[] bias, int samples,
+                              String fingerprint, long trainedAt) {}
+
+    private void deleteDocLabels(Collection<String> rels) {
+        if (conn == null || rels == null || rels.isEmpty()) return;
+        try (PreparedStatement ps = conn.prepareStatement("DELETE FROM doc_label WHERE rel=?")) {
+            for (String rel : rels) { ps.setString(1, rel); ps.addBatch(); }
+            ps.executeBatch();
+        } catch (SQLException ignored) {
+        }
+    }
+
+    /** 人工标注/取消标注：label 为空则删除标注行。单事务。@return 受影响行数 */
+    public synchronized int setDocLabels(Collection<String> rels, String label) {
+        if (conn == null || rels == null || rels.isEmpty()) return 0;
+        boolean clear = label == null || label.isBlank();
+        try {
+            conn.setAutoCommit(false);
+            int updated = 0;
+            if (clear) {
+                try (PreparedStatement ps = conn.prepareStatement("DELETE FROM doc_label WHERE rel=?")) {
+                    for (String rel : rels) {
+                        ps.setString(1, rel);
+                        updated += ps.executeUpdate();
+                    }
+                }
+            } else {
+                try (PreparedStatement ps = conn.prepareStatement("""
+                        INSERT INTO doc_label(rel,label,at) VALUES(?,?,?)
+                        ON CONFLICT(rel) DO UPDATE SET label=excluded.label, at=excluded.at
+                        """)) {
+                    long now = System.currentTimeMillis();
+                    for (String rel : rels) {
+                        ps.setString(1, rel);
+                        ps.setString(2, label);
+                        ps.setLong(3, now);
+                        updated += ps.executeUpdate();
+                    }
+                }
+            }
+            conn.commit();
+            return updated;
+        } catch (SQLException ex) {
+            log.warn("写入证件标注失败：{}", ex.getMessage());
+            try { conn.rollback(); } catch (SQLException ignored) { }
+            return 0;
+        } finally {
+            try { conn.setAutoCommit(true); } catch (SQLException ignored) { }
+        }
+    }
+
+    public synchronized Map<String, String> docLabels() {
+        Map<String, String> out = new java.util.HashMap<>();
+        if (conn == null) return out;
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT rel,label FROM doc_label")) {
+            while (rs.next()) out.put(rs.getString(1), rs.getString(2));
+        } catch (SQLException ex) {
+            log.warn("查询证件标注失败：{}", ex.getMessage());
+        }
+        return out;
+    }
+
+    public synchronized Map<String, Integer> docLabelCounts() {
+        Map<String, Integer> out = new java.util.HashMap<>();
+        if (conn == null) return out;
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT label,COUNT(*) FROM doc_label GROUP BY label")) {
+            while (rs.next()) out.put(rs.getString(1), rs.getInt(2));
+        } catch (SQLException ex) {
+            log.warn("统计证件标注失败：{}", ex.getMessage());
+        }
+        return out;
+    }
+
+    /** 训练样本：已标注且已算向量的有效照片（无向量的标注等向量回填后下一轮再训）。 */
+    public synchronized List<DocSample> docSamples() {
+        List<DocSample> out = new ArrayList<>();
+        if (conn == null) return out;
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("""
+                     SELECT d.rel,d.label,p.emb FROM doc_label d JOIN photo p ON p.rel=d.rel
+                     WHERE p.status='ok' AND p.emb IS NOT NULL ORDER BY d.rel
+                     """)) {
+            while (rs.next()) out.add(new DocSample(rs.getString(1), rs.getString(2), rs.getBytes(3)));
+        } catch (SQLException ex) {
+            log.warn("查询证件训练样本失败：{}", ex.getMessage());
+        }
+        return out;
+    }
+
+    public synchronized void saveDocModel(DocModelRow row) {
+        if (conn == null || row == null) return;
+        int classes = row.weights().length;
+        int dim = classes == 0 ? 0 : row.weights()[0].length;
+        float[] flat = new float[classes * dim];
+        for (int k = 0; k < classes; k++) System.arraycopy(row.weights()[k], 0, flat, k * dim, dim);
+        try (PreparedStatement ps = conn.prepareStatement("""
+                INSERT INTO doc_model(id,labels,weights,bias,samples,fingerprint,trained_at) VALUES(1,?,?,?,?,?,?)
+                ON CONFLICT(id) DO UPDATE SET labels=excluded.labels, weights=excluded.weights,
+                  bias=excluded.bias, samples=excluded.samples, fingerprint=excluded.fingerprint,
+                  trained_at=excluded.trained_at
+                """)) {
+            ps.setString(1, String.join(",", row.labels()));
+            ps.setBytes(2, PhotoEmbedService.toBytes(flat));
+            ps.setBytes(3, PhotoEmbedService.toBytes(row.bias()));
+            ps.setInt(4, row.samples());
+            ps.setString(5, row.fingerprint());
+            ps.setLong(6, row.trainedAt());
+            ps.executeUpdate();
+        } catch (SQLException ex) {
+            log.warn("保存证件探针模型失败：{}", ex.getMessage());
+        }
+    }
+
+    public synchronized DocModelRow loadDocModel() {
+        if (conn == null) return null;
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT labels,weights,bias,samples,fingerprint,trained_at FROM doc_model WHERE id=1")) {
+            if (!rs.next()) return null;
+            List<String> labels = List.of(rs.getString(1).split(","));
+            float[] flat = PhotoEmbedService.toFloats(rs.getBytes(2));
+            float[] bias = PhotoEmbedService.toFloats(rs.getBytes(3));
+            int classes = labels.size();
+            int dim = classes == 0 ? 0 : flat.length / classes;
+            float[][] weights = new float[classes][dim];
+            for (int k = 0; k < classes; k++) System.arraycopy(flat, k * dim, weights[k], 0, dim);
+            return new DocModelRow(labels, weights, bias, rs.getInt(4), rs.getString(5), rs.getLong(6));
+        } catch (SQLException | RuntimeException ex) {
+            log.warn("读取证件探针模型失败：{}", ex.getMessage());
+            return null;
+        }
+    }
+
+    /** 批量回写证件预测（单事务）；预测为空则清空全部预测。 */
+    public synchronized void updateDocs(Map<String, DocProbeService.Prediction> predictions) {
+        if (conn == null) return;
+        try (PreparedStatement ps = conn.prepareStatement("UPDATE photo SET doc_type=?, doc_score=? WHERE rel=?")) {
+            conn.setAutoCommit(false);
+            for (Map.Entry<String, DocProbeService.Prediction> e : predictions.entrySet()) {
+                ps.setString(1, e.getValue().label());
+                ps.setDouble(2, e.getValue().score());
+                ps.setString(3, e.getKey());
+                ps.addBatch();
+            }
+            ps.executeBatch();
+            conn.commit();
+        } catch (SQLException ex) {
+            log.warn("回写证件预测失败：{}", ex.getMessage());
+            try { conn.rollback(); } catch (SQLException ignored) { }
+        } finally {
+            try { conn.setAutoCommit(true); } catch (SQLException ignored) { }
+        }
+    }
+
+    public synchronized void clearDocTypes() {
+        if (conn == null) return;
+        try (Statement st = conn.createStatement()) {
+            st.executeUpdate("UPDATE photo SET doc_type=NULL, doc_score=NULL");
+        } catch (SQLException ex) {
+            log.warn("清空证件预测失败：{}", ex.getMessage());
+        }
+    }
+
+    /** 有效照片的证件预测（rel → 类别键，含 none）。 */
+    public synchronized Map<String, String> allDocTypes() {
+        Map<String, String> out = new java.util.HashMap<>();
+        if (conn == null) return out;
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT rel,doc_type FROM photo WHERE status='ok' AND doc_type IS NOT NULL")) {
+            while (rs.next()) out.put(rs.getString(1), rs.getString(2));
+        } catch (SQLException ex) {
+            log.warn("查询证件预测失败：{}", ex.getMessage());
+        }
+        return out;
     }
 
     // ===== 缩略图 LRU =====

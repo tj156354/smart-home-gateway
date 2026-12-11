@@ -288,6 +288,78 @@ class AlbumStoreTest {
     }
 
     @Test
+    void docLabelsFollowRekeyAndDelete() {
+        store.upsertPhoto(row("盘/a.jpg", "盘", 1, 1, 1L, null, -1));
+        store.upsertPhoto(row("盘/f/b.jpg", "盘", 1, 1, 2L, null, -1));
+        assertThat(store.setDocLabels(List.of("盘/a.jpg", "盘/f/b.jpg"), "id_card")).isEqualTo(2);
+        assertThat(store.docLabels()).containsEntry("盘/a.jpg", "id_card");
+        assertThat(store.docLabelCounts()).containsEntry("id_card", 2);
+        // 改标注
+        assertThat(store.setDocLabels(List.of("盘/a.jpg"), "passport")).isEqualTo(1);
+        assertThat(store.docLabels()).containsEntry("盘/a.jpg", "passport");
+        // 改名/移动：标注跟着键走
+        store.rekey("盘/a.jpg", "盘/renamed.jpg", "renamed.jpg", "盘");
+        assertThat(store.docLabels()).containsEntry("盘/renamed.jpg", "passport").doesNotContainKey("盘/a.jpg");
+        store.rekeyPrefix("盘/f", "盘/g", "盘");
+        assertThat(store.docLabels()).containsEntry("盘/g/b.jpg", "id_card");
+        // 取消标注
+        assertThat(store.setDocLabels(List.of("盘/renamed.jpg"), null)).isEqualTo(1);
+        assertThat(store.docLabels()).doesNotContainKey("盘/renamed.jpg");
+        // 删除级联
+        store.deletePrefix("盘/g");
+        assertThat(store.docLabels()).isEmpty();
+        store.upsertPhoto(row("盘/c.jpg", "盘", 1, 1, 3L, null, -1));
+        store.setDocLabels(List.of("盘/c.jpg"), "id_card");
+        store.deletePhoto("盘/c.jpg");
+        assertThat(store.docLabels()).isEmpty();
+    }
+
+    @Test
+    void docSamplesJoinEmbeddingsAndModelRoundTrips() {
+        store.upsertPhoto(row("盘/a.jpg", "盘", 1, 1, 1L, null, -1));
+        store.upsertPhoto(row("盘/b.jpg", "盘", 1, 1, 2L, null, -1));
+        store.setDocLabels(List.of("盘/a.jpg", "盘/b.jpg"), "id_card");
+        // 无向量的标注不进训练样本
+        assertThat(store.docSamples()).isEmpty();
+        float[] vec = new float[512];
+        vec[0] = 1f;
+        store.updateEmbedding("盘/a.jpg", PhotoEmbedService.toBytes(vec));
+        assertThat(store.docSamples()).singleElement()
+                .satisfies(s -> assertThat(s.label()).isEqualTo("id_card"));
+
+        float[][] weights = {new float[]{1f, 2f, 3f}, new float[]{4f, 5f, 6f}};
+        store.saveDocModel(new AlbumStore.DocModelRow(List.of("id_card", "none"), weights,
+                new float[]{0.5f, -0.5f}, 12, "abc123", 42L));
+        AlbumStore.DocModelRow loaded = store.loadDocModel();
+        assertThat(loaded).isNotNull();
+        assertThat(loaded.labels()).containsExactly("id_card", "none");
+        assertThat(loaded.weights()[0]).containsExactly(1f, 2f, 3f);
+        assertThat(loaded.weights()[1]).containsExactly(4f, 5f, 6f);
+        assertThat(loaded.bias()).containsExactly(0.5f, -0.5f);
+        assertThat(loaded.samples()).isEqualTo(12);
+        assertThat(loaded.fingerprint()).isEqualTo("abc123");
+        assertThat(loaded.trainedAt()).isEqualTo(42L);
+    }
+
+    @Test
+    void docPredictionsWriteClearAndInvalidateOnContentChange() {
+        store.upsertPhoto(row("盘/a.jpg", "盘", 1, 1, 1L, null, -1));
+        store.updateDocs(Map.of("盘/a.jpg", new DocProbeService.Prediction("id_card", 0.91)));
+        assertThat(store.allDocTypes()).containsEntry("盘/a.jpg", "id_card");
+        // 内容未变：重索引保留预测
+        store.upsertPhoto(row("盘/a.jpg", "盘", 1, 1, 1L, null, -1));
+        assertThat(store.allDocTypes()).containsEntry("盘/a.jpg", "id_card");
+        // 内容变更：预测失效，等下一轮探针重算
+        store.upsertPhoto(row("盘/a.jpg", "盘", 2, 2, 1L, null, -1));
+        assertThat(store.allDocTypes()).isEmpty();
+
+        store.updateDocs(Map.of("盘/a.jpg", new DocProbeService.Prediction("none", 0.4)));
+        assertThat(store.allDocTypes()).containsEntry("盘/a.jpg", "none");
+        store.clearDocTypes();
+        assertThat(store.allDocTypes()).isEmpty();
+    }
+
+    @Test
     void migratesLegacyDatabaseMissingPlaceSource() throws Exception {
         Path db = temp.resolve("legacy.db");
         try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + db);
