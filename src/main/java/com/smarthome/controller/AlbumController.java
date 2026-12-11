@@ -37,13 +37,20 @@ public class AlbumController {
         return album.similarGroups();
     }
 
-    /** 按地点或相似组取照片：place 与 group 二选一。 */
+    @GetMapping("/scenes")
+    public List<AlbumIndexService.SceneBucket> scenes() {
+        return album.sceneBuckets();
+    }
+
+    /** 按地点、相似组或场景取照片：place / group / scene 三选一。 */
     @GetMapping("/photos")
     public List<AlbumIndexService.AlbumPhoto> photos(@RequestParam(required = false) String place,
-                                                     @RequestParam(required = false) Integer group) {
+                                                     @RequestParam(required = false) Integer group,
+                                                     @RequestParam(required = false) String scene) {
         if (place != null) return album.photosByPlace(place);
         if (group != null) return album.photosByGroup(group);
-        throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "需指定 place 或 group");
+        if (scene != null) return album.photosByScene(scene);
+        throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "需指定 place、group 或 scene");
     }
 
     @GetMapping("/status")

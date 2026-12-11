@@ -91,6 +91,10 @@ album:
   semantic-threshold: ${ALBUM_SEMANTIC_THRESHOLD:0.88}
   # 存量向量回填每轮上限（张）：分几晚跑完，避免长负载压垮弱供电主机
   embed-backfill-limit: ${ALBUM_EMBED_BACKFILL_LIMIT:2000}
+  # 场景分类：Places365-ResNet18 ONNX（365 类，MIT）。文件不存在则场景分类整体降级关闭
+  scene-model: ${ALBUM_SCENE_MODEL:/app/config/ml/places_fp16.onnx}
+  # 存量场景回填每轮上限（张），与向量回填同策略削峰
+  scene-backfill-limit: ${ALBUM_SCENE_BACKFILL_LIMIT:2000}
   # 离线逆地理最近城市最大半径（公里），超出归入「其他地点」，避免把远郊照片误标到遥远城市
   geocode-max-km: ${ALBUM_GEOCODE_MAX_KM:150}
 

@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ActionSheet, Button, Dialog, Input, Popup, ProgressBar, Toast } from 'antd-mobile'
 import { AddOutline, ArrowsAltOutline, AudioOutline, CameraOutline, CheckOutline, CloseOutline, ContentOutline, DeleteOutline, DownlandOutline, EditSOutline, FileOutline, FolderOutline, GlobalOutline, HistogramOutline, LeftOutline, LoopOutline, MoreOutline, PictureOutline, RedoOutline, TextOutline, VideoOutline } from 'antd-mobile-icons'
-import { api, apiBlob, fsAlias, fsAlbumAssignPlace, fsAlbumPlaces, fsAlbumPhotosByGroup, fsAlbumPhotosByPlace, fsAlbumSimilar, fsAlbumStatus, fsAlbumUnplaced, fsContentUrl, fsDelete, fsEnrich, fsMove, fsPreviewUrl, fsThumbUrl, fsTrash, fsTrashEmpty, fsTrashPurge, fsTrashRestore, fsUploadUrl, fsZipUrl, isPlainBrowser, json, openExternalDownload, uploadFile } from '../api'
+import { api, apiBlob, fsAlias, fsAlbumAssignPlace, fsAlbumPlaces, fsAlbumPhotosByGroup, fsAlbumPhotosByPlace, fsAlbumPhotosByScene, fsAlbumScenes, fsAlbumSimilar, fsAlbumStatus, fsAlbumUnplaced, fsContentUrl, fsDelete, fsEnrich, fsMove, fsPreviewUrl, fsThumbUrl, fsTrash, fsTrashEmpty, fsTrashPurge, fsTrashRestore, fsUploadUrl, fsZipUrl, isPlainBrowser, json, openExternalDownload, uploadFile } from '../api'
 import { diag } from '../diag'
 
 function formatSize(size) {
@@ -398,7 +398,7 @@ export default function FilesPage() {
 
   // 智能相册（仅存储设备根层）：albumView 切换 存储设备/地点/相似；albumBucket 为钻入的桶。
   // 照片来自后台 SQLite 索引（/api/fs/album/*），与目录浏览的 entries 相互独立。
-  const [albumView, setAlbumView] = useState('all') // 'all' | 'place' | 'similar'
+  const [albumView, setAlbumView] = useState('all') // 'all' | 'place' | 'similar' | 'scene'
   const [albumBuckets, setAlbumBuckets] = useState([])
   const [albumBucket, setAlbumBucket] = useState(null) // { type, key, label }
   const [albumPhotos, setAlbumPhotos] = useState([])
@@ -635,7 +635,7 @@ export default function FilesPage() {
     if (cwd || albumView === 'all') return
     let alive = true
     setAlbumLoading(true)
-    const req = albumView === 'place' ? fsAlbumPlaces() : fsAlbumSimilar()
+    const req = albumView === 'place' ? fsAlbumPlaces() : albumView === 'scene' ? fsAlbumScenes() : fsAlbumSimilar()
     Promise.all([req, fsAlbumStatus().catch(() => null)])
       .then(([buckets, st]) => {
         if (!alive) return
@@ -658,7 +658,9 @@ export default function FilesPage() {
     if (!silent) setAlbumLoading(true)
     const req = albumBucket.type === 'place'
       ? fsAlbumPhotosByPlace(albumBucket.key)
-      : fsAlbumPhotosByGroup(albumBucket.key)
+      : albumBucket.type === 'scene'
+        ? fsAlbumPhotosByScene(albumBucket.key)
+        : fsAlbumPhotosByGroup(albumBucket.key)
     req.then(photos => {
       if (!alive) return
       const mapped = (photos || []).map(p => ({
@@ -1368,7 +1370,7 @@ export default function FilesPage() {
       })}
     </div>
 
-    {/* 智能相册分类选择器：仅存储设备根层显示，切换 存储设备/地点/相似 */}
+    {/* 智能相册分类选择器：仅存储设备根层显示，切换 存储设备/地点/相似/场景 */}
     {!cwd && <div className="album-classify-bar" role="group" aria-label="智能分类">
       <button className={albumView === 'all' ? 'active' : ''} onClick={() => switchAlbumView('all')}>
         <FolderOutline className="classify-icon" /> 存储设备
@@ -1378,6 +1380,9 @@ export default function FilesPage() {
       </button>
       <button className={albumView === 'similar' ? 'active' : ''} onClick={() => switchAlbumView('similar')}>
         <PictureOutline className="classify-icon" /> 相似
+      </button>
+      <button className={albumView === 'scene' ? 'active' : ''} onClick={() => switchAlbumView('scene')}>
+        <CameraOutline className="classify-icon" /> 场景
       </button>
     </div>}
 
@@ -1434,13 +1439,15 @@ export default function FilesPage() {
     {!cwd && albumView !== 'all' && !albumBucket && !albumLoading && <div className="bucket-wall">
       {albumIndexing && <div className="album-indexing-tip">索引建立中，分类结果会逐步完善…</div>}
       {albumBuckets.map(bucket => {
-        const label = albumView === 'place' ? bucket.place : `相似组 ${bucket.group}`
-        const key = albumView === 'place' ? bucket.place : bucket.group
+        const label = albumView === 'place' ? bucket.place : albumView === 'scene' ? bucket.label : `相似组 ${bucket.group}`
+        const key = albumView === 'place' ? bucket.place : albumView === 'scene' ? bucket.scene : bucket.group
         return <BucketCard key={String(key)} coverRel={bucket.coverRel} label={label} count={bucket.count}
           cache={albumThumbsRef.current} onOpen={() => setAlbumBucket({ type: albumView, key, label })} />
       })}
       {!albumBuckets.length && <div className="empty-tip">
-        {albumView === 'place' ? '暂无地点分类：照片需含 GPS 信息，且后台索引已建立' : '暂无相似分组：后台索引建立后自动聚合相似照片'}
+        {albumView === 'place' ? '暂无地点分类：照片需含 GPS 信息，且后台索引已建立'
+          : albumView === 'scene' ? '暂无场景分类：后台索引建立后自动识别照片场景（海滩/山川/室内等）'
+          : '暂无相似分组：后台索引建立后自动聚合相似照片'}
       </div>}
     </div>}
 
@@ -1450,7 +1457,7 @@ export default function FilesPage() {
       onTouchCancel={() => { touchRef.current = null; pinchRef.current = null }}>
       <div className="drill-head">
         <Button size="mini" fill="none" onClick={() => { setAlbumBucket(null); setAlbumPhotos([]) }}>
-          <LeftOutline /> {albumView === 'place' ? '地点' : '相似'}
+          <LeftOutline /> {albumView === 'place' ? '地点' : albumView === 'scene' ? '场景' : '相似'}
         </Button>
         <strong>{albumBucket.label}</strong>
         <span className="drill-count">{albumPhotos.length} 项</span>

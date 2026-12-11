@@ -138,6 +138,9 @@ export const fsAlbumPlaces = () => api('/api/fs/album/places')
 export const fsAlbumSimilar = () => api('/api/fs/album/similar')
 export const fsAlbumPhotosByPlace = place => api(`/api/fs/album/photos?place=${encodeURIComponent(place)}`)
 export const fsAlbumPhotosByGroup = group => api(`/api/fs/album/photos?group=${encodeURIComponent(group)}`)
+// 场景分类（Places365）：scene 为规范英文键，label 为后端映射的中文展示名
+export const fsAlbumScenes = () => api('/api/fs/album/scenes')
+export const fsAlbumPhotosByScene = scene => api(`/api/fs/album/photos?scene=${encodeURIComponent(scene)}`)
 export const fsAlbumStatus = () => api('/api/fs/album/status')
 // 地点运营：「其他地点」按目录归集 + 人工批量指定地点（rels 或 dir 二选一，manual 来源重索引不覆盖）
 export const fsAlbumUnplaced = () => api('/api/fs/album/unplaced')

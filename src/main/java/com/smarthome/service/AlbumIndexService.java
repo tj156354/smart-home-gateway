@@ -48,9 +48,11 @@ public class AlbumIndexService {
     private final AlbumStore store;
     private final GeoCoder geo;
     private final PhotoEmbedService embedder;
+    private final SceneClassifier scenes;
     private final int similarThreshold;
     private final double semanticThreshold;
     private final int embedBackfillLimit;
+    private final int sceneBackfillLimit;
     private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "album-index");
         t.setDaemon(true);
@@ -60,16 +62,20 @@ public class AlbumIndexService {
     private final AtomicBoolean fullPending = new AtomicBoolean(false);
 
     public AlbumIndexService(FileBrowserService fs, AlbumStore store, GeoCoder geo, PhotoEmbedService embedder,
+                             SceneClassifier scenes,
                              @Value("${album.similar-threshold:10}") int similarThreshold,
                              @Value("${album.semantic-threshold:0.88}") double semanticThreshold,
-                             @Value("${album.embed-backfill-limit:2000}") int embedBackfillLimit) {
+                             @Value("${album.embed-backfill-limit:2000}") int embedBackfillLimit,
+                             @Value("${album.scene-backfill-limit:2000}") int sceneBackfillLimit) {
         this.fs = fs;
         this.store = store;
         this.geo = geo;
         this.embedder = embedder;
+        this.scenes = scenes;
         this.similarThreshold = similarThreshold;
         this.semanticThreshold = semanticThreshold;
         this.embedBackfillLimit = embedBackfillLimit;
+        this.sceneBackfillLimit = sceneBackfillLimit;
     }
 
     @jakarta.annotation.PostConstruct
@@ -205,11 +211,12 @@ public class AlbumIndexService {
             }
             store.deletePhotos(gone);
             int filled = backfillEmbeddings(online);
+            int scenesFilled = backfillScenes(online);
             regroupSimilar();
             reconcileThumbs(seen, online);
             store.setMeta("last_run", String.valueOf(System.currentTimeMillis()));
-            log.info("相册全量索引完成：新增/更新 {}，删除 {}，向量回填 {}，库内 {} 张，耗时 {}ms",
-                    added[0], gone.size(), filled, store.photoCount(), System.currentTimeMillis() - start);
+            log.info("相册全量索引完成：新增/更新 {}，删除 {}，向量回填 {}，场景回填 {}，库内 {} 张，耗时 {}ms",
+                    added[0], gone.size(), filled, scenesFilled, store.photoCount(), System.currentTimeMillis() - start);
         } finally {
             running.set(false);
         }
@@ -221,6 +228,7 @@ public class AlbumIndexService {
         String place = null;
         long phash = 0;
         byte[] embedding = null;
+        SceneClassifier.Scene scene = null;
         try (InputStream in = Files.newInputStream(path)) {
             byte[] head = in.readNBytes(ExifGps.SCAN_BYTES);
             capture = ExifCapture.captureMillis(head);
@@ -239,6 +247,7 @@ public class AlbumIndexService {
             if (img != null) {
                 phash = PhotoHash.dHash(img);
                 float[] vec = embedder.embed(img);
+                scene = scenes.classify(img);
                 img.flush();
                 if (vec != null) embedding = PhotoEmbedService.toBytes(vec);
             }
@@ -249,6 +258,7 @@ public class AlbumIndexService {
                 phash, lat, lon, place, capture, -1, "ok", System.currentTimeMillis()),
                 place == null ? null : "gps");
         if (embedding != null) store.updateEmbedding(rel, embedding);
+        if (scene != null) store.updateScene(rel, scene.label(), scene.score());
     }
 
     /**
@@ -283,6 +293,40 @@ public class AlbumIndexService {
             }
         }
         if (done > 0) log.info("语义向量回填 {} 张，耗时 {}ms", done, System.currentTimeMillis() - start);
+        return done;
+    }
+
+    /**
+     * 存量照片场景分类回填：与向量回填同策略（每轮上限 sceneBackfillLimit 张、
+     * 张间 sleep 200ms 削峰、只处理在线盘），排在向量回填之后，两模型各自独立降级。
+     */
+    private int backfillScenes(Set<String> online) {
+        if (!scenes.enabled()) return 0;
+        long start = System.currentTimeMillis();
+        int done = 0;
+        for (String rel : store.relsMissingScene()) {
+            if (done >= sceneBackfillLimit) break;
+            if (online != null && !online.contains(FileBrowserService.driveOf(rel))) continue;
+            try {
+                Path path = fs.resolve(rel);
+                if (!Files.isRegularFile(path)) continue;
+                BufferedImage img = FileBrowserService.decodeScaled(path, 320);
+                if (img == null) continue;
+                SceneClassifier.Scene scene = scenes.classify(img);
+                img.flush();
+                if (scene != null) {
+                    store.updateScene(rel, scene.label(), scene.score());
+                    done++;
+                }
+                Thread.sleep(200);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                break;
+            } catch (IOException | RuntimeException ignored) {
+                // 单张失败不影响其余
+            }
+        }
+        if (done > 0) log.info("场景分类回填 {} 张，耗时 {}ms", done, System.currentTimeMillis() - start);
         return done;
     }
 
@@ -332,6 +376,9 @@ public class AlbumIndexService {
     public record PlaceBucket(String place, int count, String coverRel) {}
 
     public record GroupBucket(int group, int count, String coverRel) {}
+
+    /** 场景桶：scene 为规范英文键（查询用），label 为中文展示名。 */
+    public record SceneBucket(String scene, String label, int count, String coverRel) {}
 
     public record AlbumStatus(boolean available, int photos, int places, int groups,
                               long thumbBytes, int thumbCount, String lastRun, boolean indexing) {}
@@ -402,6 +449,34 @@ public class AlbumIndexService {
     public List<AlbumPhoto> photosByGroup(int group) {
         List<PhotoRow> rows = new ArrayList<>();
         for (PhotoRow row : visiblePhotos()) if (row.similarGroup() == group) rows.add(row);
+        rows.sort(Comparator.comparingLong((PhotoRow r) -> r.capture() > 0 ? r.capture() : r.mtime()).reversed());
+        List<AlbumPhoto> out = new ArrayList<>(rows.size());
+        for (PhotoRow row : rows) out.add(toView(row, fs));
+        return out;
+    }
+
+    public List<SceneBucket> sceneBuckets() {
+        Map<String, String> sceneOf = store.allScenes();
+        Map<String, List<PhotoRow>> byScene = new LinkedHashMap<>();
+        for (PhotoRow row : visiblePhotos()) {
+            String scene = sceneOf.get(row.rel());
+            if (scene == null) continue;
+            byScene.computeIfAbsent(scene, k -> new ArrayList<>()).add(row);
+        }
+        List<SceneBucket> out = new ArrayList<>(byScene.size());
+        for (Map.Entry<String, List<PhotoRow>> e : byScene.entrySet()) {
+            out.add(new SceneBucket(e.getKey(), scenes.zhLabel(e.getKey()), e.getValue().size(), cover(e.getValue()).rel()));
+        }
+        out.sort(Comparator.comparingInt(SceneBucket::count).reversed());
+        return out;
+    }
+
+    public List<AlbumPhoto> photosByScene(String scene) {
+        Map<String, String> sceneOf = store.allScenes();
+        List<PhotoRow> rows = new ArrayList<>();
+        for (PhotoRow row : visiblePhotos()) {
+            if (scene.equals(sceneOf.get(row.rel()))) rows.add(row);
+        }
         rows.sort(Comparator.comparingLong((PhotoRow r) -> r.capture() > 0 ? r.capture() : r.mtime()).reversed());
         List<AlbumPhoto> out = new ArrayList<>(rows.size());
         for (PhotoRow row : rows) out.add(toView(row, fs));

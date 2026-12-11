@@ -78,6 +78,10 @@ public class AlbumStore {
             ensureColumn("photo", "place_source", "TEXT");
             // 老库升级：emb = 语义嵌入向量 BLOB（512×float32 小端），NULL=未算/模型未启用
             ensureColumn("photo", "emb", "BLOB");
+            // 老库升级：scene = Places365 场景规范键，scene_score = top-1 softmax 置信度
+            ensureColumn("photo", "scene", "TEXT");
+            ensureColumn("photo", "scene_score", "REAL");
+            st.execute("CREATE INDEX IF NOT EXISTS idx_photo_scene ON photo(scene)");
             st.execute("CREATE INDEX IF NOT EXISTS idx_photo_drive ON photo(drive)");
             st.execute("CREATE INDEX IF NOT EXISTS idx_photo_status ON photo(status)");
             st.execute("CREATE INDEX IF NOT EXISTS idx_photo_place ON photo(place)");
@@ -138,7 +142,9 @@ public class AlbumStore {
                   place=CASE WHEN photo.place_source='manual' THEN photo.place ELSE excluded.place END,
                   place_source=CASE WHEN photo.place_source='manual' THEN photo.place_source ELSE excluded.place_source END,
                   capture=excluded.capture, status=excluded.status, indexed_at=excluded.indexed_at,
-                  emb=CASE WHEN photo.size=excluded.size AND photo.mtime=excluded.mtime THEN photo.emb ELSE NULL END
+                  emb=CASE WHEN photo.size=excluded.size AND photo.mtime=excluded.mtime THEN photo.emb ELSE NULL END,
+                  scene=CASE WHEN photo.size=excluded.size AND photo.mtime=excluded.mtime THEN photo.scene ELSE NULL END,
+                  scene_score=CASE WHEN photo.size=excluded.size AND photo.mtime=excluded.mtime THEN photo.scene_score ELSE NULL END
                 """;
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, r.rel());
@@ -350,6 +356,47 @@ public class AlbumStore {
             while (rs.next()) out.add(rs.getString(1));
         } catch (SQLException ex) {
             log.warn("查询待回填向量照片失败：{}", ex.getMessage());
+        }
+        return out;
+    }
+
+    // ===== 场景分类 =====
+
+    public synchronized void updateScene(String rel, String scene, double score) {
+        if (conn == null) return;
+        try (PreparedStatement ps = conn.prepareStatement(
+                "UPDATE photo SET scene=?, scene_score=? WHERE rel=?")) {
+            ps.setString(1, scene);
+            ps.setDouble(2, score);
+            ps.setString(3, rel);
+            ps.executeUpdate();
+        } catch (SQLException ex) {
+            log.warn("写入场景分类失败 {}：{}", rel, ex.getMessage());
+        }
+    }
+
+    /** 有效照片的已分类场景（rel → 规范键）。 */
+    public synchronized Map<String, String> allScenes() {
+        Map<String, String> out = new java.util.HashMap<>();
+        if (conn == null) return out;
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT rel,scene FROM photo WHERE status='ok' AND scene IS NOT NULL")) {
+            while (rs.next()) out.put(rs.getString(1), rs.getString(2));
+        } catch (SQLException ex) {
+            log.warn("查询场景分类失败：{}", ex.getMessage());
+        }
+        return out;
+    }
+
+    /** 有效照片中尚未分类的 rel（存量回填用）。 */
+    public synchronized List<String> relsMissingScene() {
+        List<String> out = new ArrayList<>();
+        if (conn == null) return out;
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT rel FROM photo WHERE status='ok' AND scene IS NULL")) {
+            while (rs.next()) out.add(rs.getString(1));
+        } catch (SQLException ex) {
+            log.warn("查询待分类照片失败：{}", ex.getMessage());
         }
         return out;
     }

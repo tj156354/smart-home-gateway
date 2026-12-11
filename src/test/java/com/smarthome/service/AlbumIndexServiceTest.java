@@ -35,7 +35,8 @@ class AlbumIndexServiceTest {
         Files.createDirectories(root);
         fs = new FileBrowserService(root.toString(), false);
         store = new AlbumStore(temp.resolve("album.db"));
-        album = new AlbumIndexService(fs, store, new GeoCoder(150), new PhotoEmbedService(""), 10, 0.88, 2000);
+        album = new AlbumIndexService(fs, store, new GeoCoder(150), new PhotoEmbedService(""),
+                new SceneClassifier(""), 10, 0.88, 2000, 2000);
     }
 
     @AfterEach
@@ -132,6 +133,29 @@ class AlbumIndexServiceTest {
         album.triggerReindex();
         awaitIndex();
         assertThat(store.photoCount()).isZero();
+    }
+
+    @Test
+    void sceneBucketsUseZhLabelAndCountOrder() throws Exception {
+        writeJpg(root.resolve("s1.jpg"), smooth(200, 150, 1));
+        writeJpg(root.resolve("s2.jpg"), smooth(200, 150, 2));
+        writeJpg(root.resolve("s3.jpg"), smooth(200, 150, 3));
+        album.triggerReindex();
+        awaitIndex();
+        // 模型未启用时索引不产场景；手工写库模拟已分类，验证查询/中文映射/排序
+        store.updateScene("s1.jpg", "beach", 0.9);
+        store.updateScene("s2.jpg", "beach", 0.7);
+        store.updateScene("s3.jpg", "kitchen", 0.8);
+        List<AlbumIndexService.SceneBucket> buckets = album.sceneBuckets();
+        assertThat(buckets).hasSize(2);
+        assertThat(buckets.get(0).scene()).isEqualTo("beach");
+        assertThat(buckets.get(0).label()).isEqualTo("海滩");
+        assertThat(buckets.get(0).count()).isEqualTo(2);
+        assertThat(buckets.get(1).label()).isEqualTo("厨房");
+        assertThat(album.photosByScene("beach"))
+                .extracting(AlbumIndexService.AlbumPhoto::rel)
+                .containsExactlyInAnyOrder("s1.jpg", "s2.jpg");
+        assertThat(album.photosByScene("no_such_scene")).isEmpty();
     }
 
     @Test

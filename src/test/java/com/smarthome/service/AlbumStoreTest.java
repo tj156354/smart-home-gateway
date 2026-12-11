@@ -204,6 +204,27 @@ class AlbumStoreTest {
     }
 
     @Test
+    void sceneRoundTripAndMissingList() {
+        store.upsertPhoto(row("盘/a.jpg", "盘", 1, 1, 1L, null, -1));
+        store.upsertPhoto(row("盘/b.jpg", "盘", 1, 1, 2L, null, -1));
+        assertThat(store.relsMissingScene()).containsExactlyInAnyOrder("盘/a.jpg", "盘/b.jpg");
+        store.updateScene("盘/a.jpg", "beach", 0.93);
+        assertThat(store.allScenes()).containsExactly(Map.entry("盘/a.jpg", "beach"));
+        assertThat(store.relsMissingScene()).containsExactly("盘/b.jpg");
+    }
+
+    @Test
+    void sceneSurvivesUnchangedReindexButClearsOnContentChange() {
+        store.upsertPhoto(row("盘/a.jpg", "盘", 100, 1000, 1L, null, -1));
+        store.updateScene("盘/a.jpg", "kitchen", 0.8);
+        store.upsertPhoto(row("盘/a.jpg", "盘", 100, 1000, 2L, null, -1));
+        assertThat(store.allScenes()).containsKey("盘/a.jpg");
+        store.upsertPhoto(row("盘/a.jpg", "盘", 200, 2000, 3L, null, -1));
+        assertThat(store.allScenes()).isEmpty();
+        assertThat(store.relsMissingScene()).containsExactly("盘/a.jpg");
+    }
+
+    @Test
     void migratesLegacyDatabaseMissingPlaceSource() throws Exception {
         Path db = temp.resolve("legacy.db");
         try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + db);
