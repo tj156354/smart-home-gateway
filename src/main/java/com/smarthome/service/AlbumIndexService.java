@@ -49,10 +49,13 @@ public class AlbumIndexService {
     private final GeoCoder geo;
     private final PhotoEmbedService embedder;
     private final SceneClassifier scenes;
+    private final FaceService faces;
     private final int similarThreshold;
     private final double semanticThreshold;
     private final int embedBackfillLimit;
     private final int sceneBackfillLimit;
+    private final int faceBackfillLimit;
+    private final double faceClusterThreshold;
     private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "album-index");
         t.setDaemon(true);
@@ -62,20 +65,25 @@ public class AlbumIndexService {
     private final AtomicBoolean fullPending = new AtomicBoolean(false);
 
     public AlbumIndexService(FileBrowserService fs, AlbumStore store, GeoCoder geo, PhotoEmbedService embedder,
-                             SceneClassifier scenes,
+                             SceneClassifier scenes, FaceService faces,
                              @Value("${album.similar-threshold:10}") int similarThreshold,
                              @Value("${album.semantic-threshold:0.88}") double semanticThreshold,
                              @Value("${album.embed-backfill-limit:2000}") int embedBackfillLimit,
-                             @Value("${album.scene-backfill-limit:2000}") int sceneBackfillLimit) {
+                             @Value("${album.scene-backfill-limit:2000}") int sceneBackfillLimit,
+                             @Value("${album.face-backfill-limit:1500}") int faceBackfillLimit,
+                             @Value("${album.face-cluster-threshold:0.5}") double faceClusterThreshold) {
         this.fs = fs;
         this.store = store;
         this.geo = geo;
         this.embedder = embedder;
         this.scenes = scenes;
+        this.faces = faces;
         this.similarThreshold = similarThreshold;
         this.semanticThreshold = semanticThreshold;
         this.embedBackfillLimit = embedBackfillLimit;
         this.sceneBackfillLimit = sceneBackfillLimit;
+        this.faceBackfillLimit = faceBackfillLimit;
+        this.faceClusterThreshold = faceClusterThreshold;
     }
 
     @jakarta.annotation.PostConstruct
@@ -212,11 +220,13 @@ public class AlbumIndexService {
             store.deletePhotos(gone);
             int filled = backfillEmbeddings(online);
             int scenesFilled = backfillScenes(online);
+            int facesFilled = backfillFaces(online);
+            clusterFaces();
             regroupSimilar();
             reconcileThumbs(seen, online);
             store.setMeta("last_run", String.valueOf(System.currentTimeMillis()));
-            log.info("相册全量索引完成：新增/更新 {}，删除 {}，向量回填 {}，场景回填 {}，库内 {} 张，耗时 {}ms",
-                    added[0], gone.size(), filled, scenesFilled, store.photoCount(), System.currentTimeMillis() - start);
+            log.info("相册全量索引完成：新增/更新 {}，删除 {}，向量回填 {}，场景回填 {}，人脸回填 {}，库内 {} 张，耗时 {}ms",
+                    added[0], gone.size(), filled, scenesFilled, facesFilled, store.photoCount(), System.currentTimeMillis() - start);
         } finally {
             running.set(false);
         }
@@ -229,6 +239,7 @@ public class AlbumIndexService {
         long phash = 0;
         byte[] embedding = null;
         SceneClassifier.Scene scene = null;
+        List<FaceService.Face> faceList = null;
         try (InputStream in = Files.newInputStream(path)) {
             byte[] head = in.readNBytes(ExifGps.SCAN_BYTES);
             capture = ExifCapture.captureMillis(head);
@@ -242,12 +253,14 @@ public class AlbumIndexService {
             // 头部读取失败按无 EXIF 处理，仍尝试算指纹
         }
         try {
-            // 语义模型启用时解码到 512（短边≥256 保证裁剪质量），否则维持 320 只算 dHash
-            BufferedImage img = FileBrowserService.decodeScaled(path, embedder.enabled() ? 512 : 320);
+            // 人脸启用时解码到 640（检测输入分辨率），否则语义 512 / 仅 dHash 320
+            int decode = faces.enabled() ? 640 : embedder.enabled() ? 512 : 320;
+            BufferedImage img = FileBrowserService.decodeScaled(path, decode);
             if (img != null) {
                 phash = PhotoHash.dHash(img);
                 float[] vec = embedder.embed(img);
                 scene = scenes.classify(img);
+                if (faces.enabled()) faceList = faces.detectAndEmbed(img);
                 img.flush();
                 if (vec != null) embedding = PhotoEmbedService.toBytes(vec);
             }
@@ -259,6 +272,7 @@ public class AlbumIndexService {
                 place == null ? null : "gps");
         if (embedding != null) store.updateEmbedding(rel, embedding);
         if (scene != null) store.updateScene(rel, scene.label(), scene.score());
+        if (faceList != null) store.replaceFaces(rel, faceList);
     }
 
     /**
@@ -328,6 +342,102 @@ public class AlbumIndexService {
         }
         if (done > 0) log.info("场景分类回填 {} 张，耗时 {}ms", done, System.currentTimeMillis() - start);
         return done;
+    }
+
+    /**
+     * 存量照片人脸扫描回填：与向量/场景回填同策略（每轮上限 faceBackfillLimit 张、
+     * 张间 sleep 200ms、只处理在线盘），排在场景回填之后。无脸照片也打标记不重扫。
+     */
+    private int backfillFaces(Set<String> online) {
+        if (!faces.enabled()) return 0;
+        long start = System.currentTimeMillis();
+        int done = 0;
+        for (String rel : store.relsMissingFaces()) {
+            if (done >= faceBackfillLimit) break;
+            if (online != null && !online.contains(FileBrowserService.driveOf(rel))) continue;
+            try {
+                Path path = fs.resolve(rel);
+                if (!Files.isRegularFile(path)) continue;
+                BufferedImage img = FileBrowserService.decodeScaled(path, 640);
+                if (img == null) continue;
+                List<FaceService.Face> found = faces.detectAndEmbed(img);
+                img.flush();
+                store.replaceFaces(rel, found);
+                done++;
+                Thread.sleep(200);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                break;
+            } catch (IOException | RuntimeException ignored) {
+                // 单张失败不影响其余
+            }
+        }
+        if (done > 0) log.info("人脸扫描回填 {} 张，耗时 {}ms", done, System.currentTimeMillis() - start);
+        return done;
+    }
+
+    /**
+     * 人脸归属聚类：未归属脸按分数降序，与各人物质心（成员向量均值再归一化）余弦比较，
+     * ≥ faceClusterThreshold 归入最相似人物，否则新建未命名人物。命名/合并/纠错走前端人工运营。
+     */
+    private void clusterFaces() {
+        List<AlbumStore.FaceRow> unassigned = store.unassignedFaces();
+        if (unassigned.isEmpty()) return;
+        long start = System.currentTimeMillis();
+        Map<Integer, double[]> sums = new HashMap<>();
+        Map<Integer, Integer> counts = new HashMap<>();
+        for (Map.Entry<Integer, List<byte[]>> e : store.assignedEmbeddingsByPerson().entrySet()) {
+            double[] sum = new double[PhotoEmbedService.DIM];
+            for (byte[] blob : e.getValue()) {
+                float[] v = PhotoEmbedService.toFloats(blob);
+                for (int i = 0; i < sum.length && i < v.length; i++) sum[i] += v[i];
+            }
+            sums.put(e.getKey(), sum);
+            counts.put(e.getKey(), e.getValue().size());
+        }
+        int assigned = 0, created = 0;
+        for (AlbumStore.FaceRow face : unassigned) {
+            float[] vec = PhotoEmbedService.toFloats(face.emb());
+            int best = -1;
+            double bestSim = faceClusterThreshold;
+            for (Map.Entry<Integer, double[]> e : sums.entrySet()) {
+                double sim = cosine(vec, e.getValue());
+                if (sim > bestSim) {
+                    bestSim = sim;
+                    best = e.getKey();
+                }
+            }
+            if (best < 0) {
+                long id = store.createPerson(null);
+                if (id < 0) continue;
+                best = (int) id;
+                double[] sum = new double[PhotoEmbedService.DIM];
+                for (int i = 0; i < sum.length && i < vec.length; i++) sum[i] = vec[i];
+                sums.put(best, sum);
+                counts.put(best, 0);
+                created++;
+            } else {
+                assigned++;
+            }
+            store.updateFacePerson(face.id(), best);
+            double[] sum = sums.get(best);
+            for (int i = 0; i < sum.length && i < vec.length; i++) sum[i] += vec[i];
+            counts.merge(best, 1, Integer::sum);
+        }
+        store.cleanupEmptyPersons();
+        log.info("人脸聚类完成：{} 张脸，归入既有 {}，新建人物 {}，阈值 {}，耗时 {}ms",
+                unassigned.size(), assigned, created, faceClusterThreshold, System.currentTimeMillis() - start);
+    }
+
+    /** vec 已归一化；centroid 为未归一化累加和，内部归一化后点积。 */
+    private static double cosine(float[] vec, double[] centroid) {
+        double norm = 0, dot = 0;
+        for (int i = 0; i < centroid.length; i++) {
+            norm += centroid[i] * centroid[i];
+            if (i < vec.length) dot += vec[i] * centroid[i];
+        }
+        norm = Math.sqrt(norm);
+        return norm < 1e-8 ? -1 : dot / norm;
     }
 
     private void regroupSimilar() {
@@ -481,6 +591,66 @@ public class AlbumIndexService {
         List<AlbumPhoto> out = new ArrayList<>(rows.size());
         for (PhotoRow row : rows) out.add(toView(row, fs));
         return out;
+    }
+
+    // ===== 人物（人脸聚类 + 命名/合并/纠错运营） =====
+
+    /** 人物桶：name 可空（前端显示「未命名」），count 为可见照片数，封面取最高分脸所在照片。 */
+    public record PersonBucket(int id, String name, int count, String coverRel) {}
+
+    public List<PersonBucket> persons() {
+        Set<String> visible = new HashSet<>();
+        for (PhotoRow row : visiblePhotos()) visible.add(row.rel());
+        Map<Integer, String> names = store.personNames();
+        Map<Integer, Set<String>> relsOf = new LinkedHashMap<>();
+        Map<Integer, AlbumStore.FaceRef> bestOf = new HashMap<>();
+        for (AlbumStore.FaceRef ref : store.faceRefs()) {
+            if (!visible.contains(ref.rel())) continue;
+            relsOf.computeIfAbsent(ref.personId(), k -> new HashSet<>()).add(ref.rel());
+            AlbumStore.FaceRef best = bestOf.get(ref.personId());
+            if (best == null || ref.score() > best.score()) bestOf.put(ref.personId(), ref);
+        }
+        List<PersonBucket> out = new ArrayList<>(relsOf.size());
+        for (Map.Entry<Integer, Set<String>> e : relsOf.entrySet()) {
+            out.add(new PersonBucket(e.getKey(), names.get(e.getKey()), e.getValue().size(),
+                    bestOf.get(e.getKey()).rel()));
+        }
+        out.sort(Comparator.comparingInt(PersonBucket::count).reversed());
+        return out;
+    }
+
+    public List<AlbumPhoto> photosByPerson(int personId) {
+        Set<String> rels = new HashSet<>();
+        for (AlbumStore.FaceRef ref : store.faceRefs()) {
+            if (ref.personId() == personId) rels.add(ref.rel());
+        }
+        List<PhotoRow> rows = new ArrayList<>();
+        for (PhotoRow row : visiblePhotos()) if (rels.contains(row.rel())) rows.add(row);
+        rows.sort(Comparator.comparingLong((PhotoRow r) -> r.capture() > 0 ? r.capture() : r.mtime()).reversed());
+        List<AlbumPhoto> out = new ArrayList<>(rows.size());
+        for (PhotoRow row : rows) out.add(toView(row, fs));
+        return out;
+    }
+
+    public void renamePerson(int personId, String name) {
+        store.renamePerson(personId, name == null || name.isBlank() ? null : name.trim());
+    }
+
+    public void mergePersons(int from, int into) {
+        store.mergePersons(from, into);
+        store.cleanupEmptyPersons();
+    }
+
+    /**
+     * 纠错：把某人物在指定照片里的脸移出。targetPersonId 为空则新建未命名人物承接。
+     * @return 实际移出的脸数
+     */
+    public int reassignFaces(int personId, List<String> rels, Integer targetPersonId) {
+        int target = targetPersonId != null ? targetPersonId : (int) store.createPerson(null);
+        if (target < 0 || target == personId) return 0;
+        int updated = store.reassignFaces(personId, rels, target);
+        store.cleanupEmptyPersons();
+        return updated;
     }
 
     public AlbumStatus status() {

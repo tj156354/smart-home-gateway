@@ -141,6 +141,12 @@ export const fsAlbumPhotosByGroup = group => api(`/api/fs/album/photos?group=${e
 // 场景分类（Places365）：scene 为规范英文键，label 为后端映射的中文展示名
 export const fsAlbumScenes = () => api('/api/fs/album/scenes')
 export const fsAlbumPhotosByScene = scene => api(`/api/fs/album/photos?scene=${encodeURIComponent(scene)}`)
+// 人物（人脸聚类）：命名/合并/纠错运营
+export const fsAlbumPersons = () => api('/api/fs/album/persons')
+export const fsAlbumPhotosByPerson = person => api(`/api/fs/album/photos?person=${encodeURIComponent(person)}`)
+export const fsAlbumPersonRename = payload => api('/api/fs/album/person/rename', json('POST', payload))
+export const fsAlbumPersonMerge = payload => api('/api/fs/album/person/merge', json('POST', payload))
+export const fsAlbumFaceReassign = payload => api('/api/fs/album/face/reassign', json('POST', payload))
 export const fsAlbumStatus = () => api('/api/fs/album/status')
 // 地点运营：「其他地点」按目录归集 + 人工批量指定地点（rels 或 dir 二选一，manual 来源重索引不覆盖）
 export const fsAlbumUnplaced = () => api('/api/fs/album/unplaced')

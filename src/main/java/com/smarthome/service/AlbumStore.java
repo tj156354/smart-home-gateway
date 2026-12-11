@@ -81,7 +81,22 @@ public class AlbumStore {
             // 老库升级：scene = Places365 场景规范键，scene_score = top-1 softmax 置信度
             ensureColumn("photo", "scene", "TEXT");
             ensureColumn("photo", "scene_score", "REAL");
+            // 老库升级：faces_at = 人脸扫描完成时间戳，NULL=未扫（区分「扫过无脸」与「没扫过」）
+            ensureColumn("photo", "faces_at", "INTEGER");
             st.execute("CREATE INDEX IF NOT EXISTS idx_photo_scene ON photo(scene)");
+            st.execute("""
+                    CREATE TABLE IF NOT EXISTS face(
+                      id INTEGER PRIMARY KEY AUTOINCREMENT,
+                      rel TEXT NOT NULL, x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL,
+                      score REAL NOT NULL, emb BLOB NOT NULL, person_id INTEGER NOT NULL DEFAULT -1,
+                      indexed_at INTEGER NOT NULL)
+                    """);
+            st.execute("CREATE INDEX IF NOT EXISTS idx_face_rel ON face(rel)");
+            st.execute("CREATE INDEX IF NOT EXISTS idx_face_person ON face(person_id)");
+            st.execute("""
+                    CREATE TABLE IF NOT EXISTS person(
+                      id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, created_at INTEGER NOT NULL)
+                    """);
             st.execute("CREATE INDEX IF NOT EXISTS idx_photo_drive ON photo(drive)");
             st.execute("CREATE INDEX IF NOT EXISTS idx_photo_status ON photo(status)");
             st.execute("CREATE INDEX IF NOT EXISTS idx_photo_place ON photo(place)");
@@ -144,7 +159,8 @@ public class AlbumStore {
                   capture=excluded.capture, status=excluded.status, indexed_at=excluded.indexed_at,
                   emb=CASE WHEN photo.size=excluded.size AND photo.mtime=excluded.mtime THEN photo.emb ELSE NULL END,
                   scene=CASE WHEN photo.size=excluded.size AND photo.mtime=excluded.mtime THEN photo.scene ELSE NULL END,
-                  scene_score=CASE WHEN photo.size=excluded.size AND photo.mtime=excluded.mtime THEN photo.scene_score ELSE NULL END
+                  scene_score=CASE WHEN photo.size=excluded.size AND photo.mtime=excluded.mtime THEN photo.scene_score ELSE NULL END,
+                  faces_at=CASE WHEN photo.size=excluded.size AND photo.mtime=excluded.mtime THEN photo.faces_at ELSE NULL END
                 """;
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, r.rel());
@@ -231,11 +247,17 @@ public class AlbumStore {
             ps.executeUpdate();
         } catch (SQLException ignored) {
         }
+        deleteFaces(rel);
     }
 
     public synchronized void deletePhotos(Collection<String> rels) {
         if (conn == null || rels.isEmpty()) return;
         try (PreparedStatement ps = conn.prepareStatement("DELETE FROM photo WHERE rel=?")) {
+            for (String rel : rels) { ps.setString(1, rel); ps.addBatch(); }
+            ps.executeBatch();
+        } catch (SQLException ignored) {
+        }
+        try (PreparedStatement ps = conn.prepareStatement("DELETE FROM face WHERE rel=?")) {
             for (String rel : rels) { ps.setString(1, rel); ps.addBatch(); }
             ps.executeBatch();
         } catch (SQLException ignored) {
@@ -254,12 +276,24 @@ public class AlbumStore {
             ps.executeUpdate();
         } catch (SQLException ignored) {
         }
+        try (PreparedStatement ps = conn.prepareStatement("UPDATE face SET rel=? WHERE rel=?")) {
+            ps.setString(1, newRel);
+            ps.setString(2, oldRel);
+            ps.executeUpdate();
+        } catch (SQLException ignored) {
+        }
     }
 
     /** 删除文件夹时连带其后代索引行（rel 本身或 rel/ 前缀）。 */
     public synchronized void deletePrefix(String rel) {
         if (conn == null) return;
         try (PreparedStatement ps = conn.prepareStatement("DELETE FROM photo WHERE rel=? OR rel LIKE ? || '/%'")) {
+            ps.setString(1, rel);
+            ps.setString(2, rel);
+            ps.executeUpdate();
+        } catch (SQLException ignored) {
+        }
+        try (PreparedStatement ps = conn.prepareStatement("DELETE FROM face WHERE rel=? OR rel LIKE ? || '/%'")) {
             ps.setString(1, rel);
             ps.setString(2, rel);
             ps.executeUpdate();
@@ -277,6 +311,14 @@ public class AlbumStore {
             ps.setInt(2, oldRel.length() + 1);
             ps.setString(3, newDrive);
             ps.setString(4, oldRel);
+            ps.executeUpdate();
+        } catch (SQLException ignored) {
+        }
+        try (PreparedStatement ps = conn.prepareStatement(
+                "UPDATE face SET rel=? || substr(rel, ?) WHERE rel LIKE ? || '/%'")) {
+            ps.setString(1, newRel);
+            ps.setInt(2, oldRel.length() + 1);
+            ps.setString(3, oldRel);
             ps.executeUpdate();
         } catch (SQLException ignored) {
         }
@@ -444,6 +486,221 @@ public class AlbumStore {
             return 0;
         } finally {
             try { conn.setAutoCommit(true); } catch (SQLException ignored) { }
+        }
+    }
+
+    // ===== 人脸与人物 =====
+
+    public record FaceRow(long id, String rel, double x, double y, double w, double h,
+                          float score, byte[] emb, int personId) {}
+
+    /** 轻量引用（不带向量），供人物桶/照片查询。 */
+    public record FaceRef(long id, String rel, int personId, float score) {}
+
+    /** 重扫某照片的人脸：整组替换（内容变了旧脸作废），并打 faces_at 标记。单事务。 */
+    public synchronized void replaceFaces(String rel, List<FaceService.Face> faces) {
+        if (conn == null) return;
+        try (PreparedStatement del = conn.prepareStatement("DELETE FROM face WHERE rel=?");
+             PreparedStatement ins = conn.prepareStatement(
+                     "INSERT INTO face(rel,x,y,w,h,score,emb,person_id,indexed_at) VALUES(?,?,?,?,?,?,?,-1,?)")) {
+            conn.setAutoCommit(false);
+            del.setString(1, rel);
+            del.executeUpdate();
+            long now = System.currentTimeMillis();
+            for (FaceService.Face f : faces) {
+                ins.setString(1, rel);
+                ins.setDouble(2, f.x());
+                ins.setDouble(3, f.y());
+                ins.setDouble(4, f.w());
+                ins.setDouble(5, f.h());
+                ins.setFloat(6, f.score());
+                ins.setBytes(7, PhotoEmbedService.toBytes(f.emb()));
+                ins.setLong(8, now);
+                ins.addBatch();
+            }
+            ins.executeBatch();
+            try (PreparedStatement mark = conn.prepareStatement("UPDATE photo SET faces_at=? WHERE rel=?")) {
+                mark.setLong(1, now);
+                mark.setString(2, rel);
+                mark.executeUpdate();
+            }
+            conn.commit();
+        } catch (SQLException ex) {
+            log.warn("写入人脸失败 {}：{}", rel, ex.getMessage());
+            try { conn.rollback(); } catch (SQLException ignored) { }
+        } finally {
+            try { conn.setAutoCommit(true); } catch (SQLException ignored) { }
+        }
+    }
+
+    public synchronized void deleteFaces(String rel) {
+        if (conn == null) return;
+        try (PreparedStatement ps = conn.prepareStatement("DELETE FROM face WHERE rel=?")) {
+            ps.setString(1, rel);
+            ps.executeUpdate();
+        } catch (SQLException ignored) {
+        }
+    }
+
+    /** 有效照片中尚未扫过人脸的 rel（faces_at IS NULL，含「扫过无脸」的排除）。 */
+    public synchronized List<String> relsMissingFaces() {
+        List<String> out = new ArrayList<>();
+        if (conn == null) return out;
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT rel FROM photo WHERE status='ok' AND faces_at IS NULL")) {
+            while (rs.next()) out.add(rs.getString(1));
+        } catch (SQLException ex) {
+            log.warn("查询待扫人脸照片失败：{}", ex.getMessage());
+        }
+        return out;
+    }
+
+    /** 未归属人物的脸（含向量），供夜间聚类。 */
+    public synchronized List<FaceRow> unassignedFaces() {
+        List<FaceRow> out = new ArrayList<>();
+        if (conn == null) return out;
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(
+                     "SELECT id,rel,x,y,w,h,score,emb,person_id FROM face WHERE person_id=-1 ORDER BY score DESC")) {
+            while (rs.next()) out.add(readFace(rs));
+        } catch (SQLException ex) {
+            log.warn("查询未归属人脸失败：{}", ex.getMessage());
+        }
+        return out;
+    }
+
+    /** 已归属人物的脸向量（person → emb 列表），供质心计算。 */
+    public synchronized Map<Integer, List<byte[]>> assignedEmbeddingsByPerson() {
+        Map<Integer, List<byte[]>> out = new java.util.HashMap<>();
+        if (conn == null) return out;
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT person_id,emb FROM face WHERE person_id>=0")) {
+            while (rs.next()) out.computeIfAbsent(rs.getInt(1), k -> new ArrayList<>()).add(rs.getBytes(2));
+        } catch (SQLException ex) {
+            log.warn("查询人物向量失败：{}", ex.getMessage());
+        }
+        return out;
+    }
+
+    private static FaceRow readFace(ResultSet rs) throws SQLException {
+        return new FaceRow(rs.getLong("id"), rs.getString("rel"), rs.getDouble("x"), rs.getDouble("y"),
+                rs.getDouble("w"), rs.getDouble("h"), rs.getFloat("score"), rs.getBytes("emb"), rs.getInt("person_id"));
+    }
+
+    public synchronized void updateFacePerson(long faceId, int personId) {
+        if (conn == null) return;
+        try (PreparedStatement ps = conn.prepareStatement("UPDATE face SET person_id=? WHERE id=?")) {
+            ps.setInt(1, personId);
+            ps.setLong(2, faceId);
+            ps.executeUpdate();
+        } catch (SQLException ex) {
+            log.warn("归属人脸失败 {}：{}", faceId, ex.getMessage());
+        }
+    }
+
+    /** 新建人物（name 可空=未命名），返回自增 id；失败返回 -1。 */
+    public synchronized long createPerson(String name) {
+        if (conn == null) return -1;
+        try (PreparedStatement ps = conn.prepareStatement(
+                "INSERT INTO person(name,created_at) VALUES(?,?)", Statement.RETURN_GENERATED_KEYS)) {
+            ps.setString(1, name);
+            ps.setLong(2, System.currentTimeMillis());
+            ps.executeUpdate();
+            try (ResultSet keys = ps.getGeneratedKeys()) {
+                return keys.next() ? keys.getLong(1) : -1;
+            }
+        } catch (SQLException ex) {
+            log.warn("新建人物失败：{}", ex.getMessage());
+            return -1;
+        }
+    }
+
+    public synchronized void renamePerson(long personId, String name) {
+        if (conn == null) return;
+        try (PreparedStatement ps = conn.prepareStatement("UPDATE person SET name=? WHERE id=?")) {
+            ps.setString(1, name);
+            ps.setLong(2, personId);
+            ps.executeUpdate();
+        } catch (SQLException ex) {
+            log.warn("重命名人物失败 {}：{}", personId, ex.getMessage());
+        }
+    }
+
+    /** 合并人物：from 的脸全部归入 into，删除 from。单事务。 */
+    public synchronized void mergePersons(long from, long into) {
+        if (conn == null || from == into) return;
+        try (PreparedStatement upd = conn.prepareStatement("UPDATE face SET person_id=? WHERE person_id=?");
+             PreparedStatement del = conn.prepareStatement("DELETE FROM person WHERE id=?")) {
+            conn.setAutoCommit(false);
+            upd.setLong(1, into);
+            upd.setLong(2, from);
+            upd.executeUpdate();
+            del.setLong(1, from);
+            del.executeUpdate();
+            conn.commit();
+        } catch (SQLException ex) {
+            log.warn("合并人物失败 {}→{}：{}", from, into, ex.getMessage());
+            try { conn.rollback(); } catch (SQLException ignored) { }
+        } finally {
+            try { conn.setAutoCommit(true); } catch (SQLException ignored) { }
+        }
+    }
+
+    /** 纠错：把 personId 在指定照片里的脸改归 targetPersonId。返回更新行数。 */
+    public synchronized int reassignFaces(int personId, Collection<String> rels, int targetPersonId) {
+        if (conn == null || rels == null || rels.isEmpty()) return 0;
+        try (PreparedStatement ps = conn.prepareStatement(
+                "UPDATE face SET person_id=? WHERE person_id=? AND rel=?")) {
+            conn.setAutoCommit(false);
+            int updated = 0;
+            for (String rel : rels) {
+                ps.setInt(1, targetPersonId);
+                ps.setInt(2, personId);
+                ps.setString(3, rel);
+                updated += ps.executeUpdate();
+            }
+            conn.commit();
+            return updated;
+        } catch (SQLException ex) {
+            log.warn("人脸纠错失败：{}", ex.getMessage());
+            try { conn.rollback(); } catch (SQLException ignored) { }
+            return 0;
+        } finally {
+            try { conn.setAutoCommit(true); } catch (SQLException ignored) { }
+        }
+    }
+
+    public synchronized List<FaceRef> faceRefs() {
+        List<FaceRef> out = new ArrayList<>();
+        if (conn == null) return out;
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT id,rel,person_id,score FROM face WHERE person_id>=0")) {
+            while (rs.next()) out.add(new FaceRef(rs.getLong(1), rs.getString(2), rs.getInt(3), rs.getFloat(4)));
+        } catch (SQLException ex) {
+            log.warn("查询人脸引用失败：{}", ex.getMessage());
+        }
+        return out;
+    }
+
+    public synchronized Map<Integer, String> personNames() {
+        Map<Integer, String> out = new java.util.HashMap<>();
+        if (conn == null) return out;
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT id,name FROM person")) {
+            while (rs.next()) out.put(rs.getInt(1), rs.getString(2));
+        } catch (SQLException ex) {
+            log.warn("查询人物失败：{}", ex.getMessage());
+        }
+        return out;
+    }
+
+    /** 清理没有任何脸的空人物（合并/纠错后产生）。 */
+    public synchronized void cleanupEmptyPersons() {
+        if (conn == null) return;
+        try (Statement st = conn.createStatement()) {
+            st.executeUpdate("DELETE FROM person WHERE id NOT IN (SELECT DISTINCT person_id FROM face WHERE person_id>=0)");
+        } catch (SQLException ex) {
+            log.warn("清理空人物失败：{}", ex.getMessage());
         }
     }
 

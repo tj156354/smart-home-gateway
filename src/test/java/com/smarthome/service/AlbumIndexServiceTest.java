@@ -36,7 +36,7 @@ class AlbumIndexServiceTest {
         fs = new FileBrowserService(root.toString(), false);
         store = new AlbumStore(temp.resolve("album.db"));
         album = new AlbumIndexService(fs, store, new GeoCoder(150), new PhotoEmbedService(""),
-                new SceneClassifier(""), 10, 0.88, 2000, 2000);
+                new SceneClassifier(""), new FaceService("", ""), 10, 0.88, 2000, 2000, 1500, 0.5);
     }
 
     @AfterEach
@@ -156,6 +156,49 @@ class AlbumIndexServiceTest {
                 .extracting(AlbumIndexService.AlbumPhoto::rel)
                 .containsExactlyInAnyOrder("s1.jpg", "s2.jpg");
         assertThat(album.photosByScene("no_such_scene")).isEmpty();
+    }
+
+    @Test
+    void faceClusteringBuildsPersonsAndOpsWork() throws Exception {
+        writeJpg(root.resolve("p1.jpg"), smooth(200, 150, 1));
+        writeJpg(root.resolve("p2.jpg"), smooth(200, 150, 2));
+        writeJpg(root.resolve("p3.jpg"), smooth(200, 150, 3));
+        album.triggerReindex();
+        awaitIndex();
+        // 模型未启用不产人脸；手工写库模拟检出：v1/v2 相似（cos≈0.9），v3 正交
+        float[] v1 = new float[512]; v1[0] = 1f;
+        float[] v2 = new float[512]; v2[0] = 0.9f; v2[1] = 0.436f;
+        float n2 = (float) Math.sqrt(0.9 * 0.9 + 0.436 * 0.436);
+        v2[0] /= n2; v2[1] /= n2;
+        float[] v3 = new float[512]; v3[1] = 1f;
+        store.replaceFaces("p1.jpg", List.of(new FaceService.Face(0.1, 0.1, 0.3, 0.3, 0.95f, v1)));
+        store.replaceFaces("p2.jpg", List.of(new FaceService.Face(0.1, 0.1, 0.3, 0.3, 0.90f, v2)));
+        store.replaceFaces("p3.jpg", List.of(new FaceService.Face(0.1, 0.1, 0.3, 0.3, 0.85f, v3)));
+        // 再跑一轮全量触发聚类（文件未变跳过重算，聚类照常）
+        store.setMeta("last_run", null);
+        album.triggerReindex();
+        awaitIndex();
+
+        List<AlbumIndexService.PersonBucket> persons = album.persons();
+        assertThat(persons).hasSize(2);
+        assertThat(persons.get(0).count()).isEqualTo(2);
+        assertThat(persons.get(0).name()).isNull();
+        assertThat(album.photosByPerson(persons.get(0).id()))
+                .extracting(AlbumIndexService.AlbumPhoto::rel)
+                .containsExactlyInAnyOrder("p1.jpg", "p2.jpg");
+
+        // 命名 → 合并 → 纠错
+        int main = persons.get(0).id(), other = persons.get(1).id();
+        album.renamePerson(main, "妈妈");
+        assertThat(album.persons().stream().filter(p -> p.id() == main).findFirst().orElseThrow().name()).isEqualTo("妈妈");
+        album.mergePersons(other, main);
+        assertThat(album.persons()).hasSize(1);
+        assertThat(album.persons().get(0).count()).isEqualTo(3);
+        assertThat(album.reassignFaces(main, List.of("p3.jpg"), null)).isEqualTo(1);
+        assertThat(album.persons()).hasSize(2);
+        assertThat(album.photosByPerson(main))
+                .extracting(AlbumIndexService.AlbumPhoto::rel)
+                .containsExactlyInAnyOrder("p1.jpg", "p2.jpg");
     }
 
     @Test

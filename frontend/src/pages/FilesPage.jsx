@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ActionSheet, Button, Dialog, Input, Popup, ProgressBar, Toast } from 'antd-mobile'
-import { AddOutline, ArrowsAltOutline, AudioOutline, CameraOutline, CheckOutline, CloseOutline, ContentOutline, DeleteOutline, DownlandOutline, EditSOutline, FileOutline, FolderOutline, GlobalOutline, HistogramOutline, LeftOutline, LoopOutline, MoreOutline, PictureOutline, RedoOutline, TextOutline, VideoOutline } from 'antd-mobile-icons'
-import { api, apiBlob, fsAlias, fsAlbumAssignPlace, fsAlbumPlaces, fsAlbumPhotosByGroup, fsAlbumPhotosByPlace, fsAlbumPhotosByScene, fsAlbumScenes, fsAlbumSimilar, fsAlbumStatus, fsAlbumUnplaced, fsContentUrl, fsDelete, fsEnrich, fsMove, fsPreviewUrl, fsThumbUrl, fsTrash, fsTrashEmpty, fsTrashPurge, fsTrashRestore, fsUploadUrl, fsZipUrl, isPlainBrowser, json, openExternalDownload, uploadFile } from '../api'
+import { AddOutline, ArrowsAltOutline, AudioOutline, CameraOutline, CheckOutline, CloseOutline, ContentOutline, DeleteOutline, DownlandOutline, EditSOutline, FileOutline, FolderOutline, GlobalOutline, HistogramOutline, LeftOutline, LoopOutline, MoreOutline, PictureOutline, RedoOutline, TextOutline, UserOutline, VideoOutline } from 'antd-mobile-icons'
+import { api, apiBlob, fsAlias, fsAlbumAssignPlace, fsAlbumFaceReassign, fsAlbumPersonMerge, fsAlbumPersonRename, fsAlbumPersons, fsAlbumPlaces, fsAlbumPhotosByGroup, fsAlbumPhotosByPerson, fsAlbumPhotosByPlace, fsAlbumPhotosByScene, fsAlbumScenes, fsAlbumSimilar, fsAlbumStatus, fsAlbumUnplaced, fsContentUrl, fsDelete, fsEnrich, fsMove, fsPreviewUrl, fsThumbUrl, fsTrash, fsTrashEmpty, fsTrashPurge, fsTrashRestore, fsUploadUrl, fsZipUrl, isPlainBrowser, json, openExternalDownload, uploadFile } from '../api'
 import { diag } from '../diag'
 
 function formatSize(size) {
@@ -285,6 +285,48 @@ function PlacePicker({ request, onCancel, onConfirm }) {
     onClose={onCancel} />
 }
 
+// 人物命名：钻入页头部「命名」调起，给聚类出的人物起名字
+function PersonRename({ request, onCancel, onConfirm }) {
+  const [name, setName] = useState('')
+  useEffect(() => { if (request) setName(request.name || '') }, [request])
+  return <Dialog visible={!!request} title={`命名人物（${request?.count ?? 0} 张照片）`}
+    content={<div className="place-picker">
+      <Input placeholder="称呼，如：妈妈" value={name} onChange={setName} clearable />
+      <div className="place-picker-tip">仅影响相册展示，可随时改名</div>
+    </div>}
+    actions={[{ key: 'cancel', text: '取消' }, { key: 'ok', text: '确定', bold: true, disabled: !name.trim() }]}
+    onAction={action => { if (action.key === 'ok') onConfirm(name.trim()); else onCancel() }}
+    onClose={onCancel} />
+}
+
+// 人物合并：把当前人物的全部人脸并入所选目标人物（聚类宁拆勿错并，靠合并纠正拆分）
+function PersonMerge({ request, onCancel, onConfirm }) {
+  const [target, setTarget] = useState(null)
+  const [others, setOthers] = useState([])
+  useEffect(() => {
+    if (!request) return
+    setTarget(null)
+    let alive = true
+    fsAlbumPersons().then(list => { if (alive) setOthers((list || []).filter(p => p.id !== request.id)) })
+      .catch(error => { if (alive) Toast.show(error.message) })
+    return () => { alive = false }
+  }, [request])
+  return <Dialog visible={!!request} title={`把「${request?.label}」并入`}
+    content={<div className="person-merge">
+      {!others.length && <div className="place-picker-tip">暂无其他人物可并入</div>}
+      {others.map(p => <button key={p.id} className={target === p.id ? 'person-option active' : 'person-option'}
+        onClick={() => setTarget(p.id)}>
+        <UserOutline className="person-option-icon" />
+        <span className="person-option-name">{p.name || `未命名 ${p.id}`}</span>
+        <span className="person-option-count">{p.count} 张</span>
+      </button>)}
+      <div className="place-picker-tip">合并后当前人物消失，照片归入目标人物；可用「不是此人」再纠错</div>
+    </div>}
+    actions={[{ key: 'cancel', text: '取消' }, { key: 'ok', text: '合并', bold: true, disabled: target == null || !others.length }]}
+    onAction={action => { if (action.key === 'ok') onConfirm(target); else onCancel() }}
+    onClose={onCancel} />
+}
+
 // 移动目标选择器：可逐层浏览的目录树，选中一个文件夹后确认移动。
 // 源文件夹自身及其后代禁选（后端同样校验）；根「存储设备」层不可作为目标（必须进某块盘）。
 function MovePicker({ entries, onCancel, onConfirm }) {
@@ -398,7 +440,7 @@ export default function FilesPage() {
 
   // 智能相册（仅存储设备根层）：albumView 切换 存储设备/地点/相似；albumBucket 为钻入的桶。
   // 照片来自后台 SQLite 索引（/api/fs/album/*），与目录浏览的 entries 相互独立。
-  const [albumView, setAlbumView] = useState('all') // 'all' | 'place' | 'similar' | 'scene'
+  const [albumView, setAlbumView] = useState('all') // 'all' | 'place' | 'similar' | 'scene' | 'person'
   const [albumBuckets, setAlbumBuckets] = useState([])
   const [albumBucket, setAlbumBucket] = useState(null) // { type, key, label }
   const [albumPhotos, setAlbumPhotos] = useState([])
@@ -407,6 +449,8 @@ export default function FilesPage() {
   const [albumTick, setAlbumTick] = useState(0) // 自增触发桶内照片重取（移动/删除/别名后刷新）
   const [unplacedDirs, setUnplacedDirs] = useState([]) // 「其他地点」钻入时的目录归集条
   const [placeRequest, setPlaceRequest] = useState(null) // {dir,count} 整目录归置 或 {rels,count} 选中打标
+  const [renameRequest, setRenameRequest] = useState(null) // {id,name,count} 人物命名
+  const [mergeRequest, setMergeRequest] = useState(null) // {id,label} 人物合并
   const albumSilentRef = useRef(false) // tick 刷新时置 true：桶内照片墙不卸载，保留滚动位置
   const albumThumbsRef = useRef(new Map()) // 懒加载缩略图缓存 rel→objectURL
   const albumBucketRef = useRef(null)
@@ -630,12 +674,16 @@ export default function FilesPage() {
     albumThumbsRef.current.clear()
   }
 
-  // 根层选了地点/相似时拉取分类桶 + 索引状态（建立中给出提示）
+  // 根层选了地点/相似/场景/人物时拉取分类桶 + 索引状态（建立中给出提示）；
+  // 钻入返回（albumBucket 置空）时重取，归置/合并/命名后的桶计数与名称即时更新
   useEffect(() => {
-    if (cwd || albumView === 'all') return
+    if (cwd || albumView === 'all' || albumBucket) return
     let alive = true
     setAlbumLoading(true)
-    const req = albumView === 'place' ? fsAlbumPlaces() : albumView === 'scene' ? fsAlbumScenes() : fsAlbumSimilar()
+    const req = albumView === 'place' ? fsAlbumPlaces()
+      : albumView === 'scene' ? fsAlbumScenes()
+      : albumView === 'person' ? fsAlbumPersons()
+      : fsAlbumSimilar()
     Promise.all([req, fsAlbumStatus().catch(() => null)])
       .then(([buckets, st]) => {
         if (!alive) return
@@ -645,7 +693,7 @@ export default function FilesPage() {
       .catch(error => { if (alive) Toast.show(error.message) })
       .finally(() => { if (alive) setAlbumLoading(false) })
     return () => { alive = false }
-  }, [cwd, albumView])
+  }, [cwd, albumView, albumBucket])
 
   // 钻入某个桶时拉取照片，映射成与目录条目同构的对象（path=rel），并补拍摄时间供预览详情用；
   // 操作后的 tick 刷新走静默模式（不置 albumLoading），照片墙不卸载、滚动位置保留
@@ -660,7 +708,9 @@ export default function FilesPage() {
       ? fsAlbumPhotosByPlace(albumBucket.key)
       : albumBucket.type === 'scene'
         ? fsAlbumPhotosByScene(albumBucket.key)
-        : fsAlbumPhotosByGroup(albumBucket.key)
+        : albumBucket.type === 'person'
+          ? fsAlbumPhotosByPerson(albumBucket.key)
+          : fsAlbumPhotosByGroup(albumBucket.key)
     req.then(photos => {
       if (!alive) return
       const mapped = (photos || []).map(p => ({
@@ -703,6 +753,53 @@ export default function FilesPage() {
       const payload = request.dir != null ? { dir: request.dir, place } : { rels: request.rels, place }
       const result = await fsAlbumAssignPlace(payload)
       Toast.show({ icon: 'success', content: `已归置 ${result.updated} 张到「${result.place}」` })
+      albumSilentRef.current = true
+      setAlbumTick(t => t + 1)
+    } catch (error) {
+      Toast.show(error.message)
+    }
+  }
+
+  async function confirmRename(name) {
+    const request = renameRequest
+    setRenameRequest(null)
+    if (!request) return
+    try {
+      await fsAlbumPersonRename({ id: request.id, name })
+      Toast.show({ icon: 'success', content: `已命名为「${name}」` })
+      albumSilentRef.current = true
+      setAlbumBucket(prev => prev && prev.type === 'person' && prev.key === request.id
+        ? { ...prev, name, label: name } : prev)
+    } catch (error) {
+      Toast.show(error.message)
+    }
+  }
+
+  async function confirmMerge(into) {
+    const request = mergeRequest
+    setMergeRequest(null)
+    if (!request || into == null) return
+    try {
+      await fsAlbumPersonMerge({ from: request.id, into })
+      Toast.show({ icon: 'success', content: '已合并' })
+      setAlbumBucket(null)
+      setAlbumPhotos([])
+    } catch (error) {
+      Toast.show(error.message)
+    }
+  }
+
+  // 人脸纠错：把选中照片里归错人的脸移出到新人物（后端按 rel 批量重指派）
+  async function reassignSelected() {
+    const person = albumBucketRef.current
+    if (!person || person.type !== 'person' || !selected.size) return
+    const rels = [...selected]
+    const ok = await Dialog.confirm({ content: `把已选 ${rels.length} 张照片中的脸移出「${person.label}」，归入新人物？` })
+    if (!ok) return
+    try {
+      const result = await fsAlbumFaceReassign({ personId: person.key, rels })
+      Toast.show({ icon: 'success', content: `已纠错 ${result.updated} 张` })
+      exitSelect()
       albumSilentRef.current = true
       setAlbumTick(t => t + 1)
     } catch (error) {
@@ -1370,7 +1467,7 @@ export default function FilesPage() {
       })}
     </div>
 
-    {/* 智能相册分类选择器：仅存储设备根层显示，切换 存储设备/地点/相似/场景 */}
+    {/* 智能相册分类选择器：仅存储设备根层显示，切换 存储设备/地点/相似/场景/人物 */}
     {!cwd && <div className="album-classify-bar" role="group" aria-label="智能分类">
       <button className={albumView === 'all' ? 'active' : ''} onClick={() => switchAlbumView('all')}>
         <FolderOutline className="classify-icon" /> 存储设备
@@ -1383,6 +1480,9 @@ export default function FilesPage() {
       </button>
       <button className={albumView === 'scene' ? 'active' : ''} onClick={() => switchAlbumView('scene')}>
         <CameraOutline className="classify-icon" /> 场景
+      </button>
+      <button className={albumView === 'person' ? 'active' : ''} onClick={() => switchAlbumView('person')}>
+        <UserOutline className="classify-icon" /> 人物
       </button>
     </div>}
 
@@ -1439,14 +1539,21 @@ export default function FilesPage() {
     {!cwd && albumView !== 'all' && !albumBucket && !albumLoading && <div className="bucket-wall">
       {albumIndexing && <div className="album-indexing-tip">索引建立中，分类结果会逐步完善…</div>}
       {albumBuckets.map(bucket => {
-        const label = albumView === 'place' ? bucket.place : albumView === 'scene' ? bucket.label : `相似组 ${bucket.group}`
-        const key = albumView === 'place' ? bucket.place : albumView === 'scene' ? bucket.scene : bucket.group
+        const label = albumView === 'place' ? bucket.place
+          : albumView === 'scene' ? bucket.label
+          : albumView === 'person' ? (bucket.name || `未命名 ${bucket.id}`)
+          : `相似组 ${bucket.group}`
+        const key = albumView === 'place' ? bucket.place
+          : albumView === 'scene' ? bucket.scene
+          : albumView === 'person' ? bucket.id
+          : bucket.group
         return <BucketCard key={String(key)} coverRel={bucket.coverRel} label={label} count={bucket.count}
-          cache={albumThumbsRef.current} onOpen={() => setAlbumBucket({ type: albumView, key, label })} />
+          cache={albumThumbsRef.current} onOpen={() => setAlbumBucket({ type: albumView, key, label, name: bucket.name })} />
       })}
       {!albumBuckets.length && <div className="empty-tip">
         {albumView === 'place' ? '暂无地点分类：照片需含 GPS 信息，且后台索引已建立'
           : albumView === 'scene' ? '暂无场景分类：后台索引建立后自动识别照片场景（海滩/山川/室内等）'
+          : albumView === 'person' ? '暂无人物：后台索引建立后自动聚类照片中的人脸，可命名/合并/纠错'
           : '暂无相似分组：后台索引建立后自动聚合相似照片'}
       </div>}
     </div>}
@@ -1457,10 +1564,18 @@ export default function FilesPage() {
       onTouchCancel={() => { touchRef.current = null; pinchRef.current = null }}>
       <div className="drill-head">
         <Button size="mini" fill="none" onClick={() => { setAlbumBucket(null); setAlbumPhotos([]) }}>
-          <LeftOutline /> {albumView === 'place' ? '地点' : albumView === 'scene' ? '场景' : '相似'}
+          <LeftOutline /> {albumView === 'place' ? '地点' : albumView === 'scene' ? '场景' : albumView === 'person' ? '人物' : '相似'}
         </Button>
         <strong>{albumBucket.label}</strong>
         <span className="drill-count">{albumPhotos.length} 项</span>
+        {!selecting && albumBucket.type === 'person' && <>
+          <Button size="mini" fill="none" onClick={() => setRenameRequest({ id: albumBucket.key, name: albumBucket.name, count: albumPhotos.length })}>
+            <EditSOutline /> 命名
+          </Button>
+          <Button size="mini" fill="none" onClick={() => setMergeRequest({ id: albumBucket.key, label: albumBucket.label })}>
+            <ArrowsAltOutline /> 合并
+          </Button>
+        </>}
         {!selecting && albumPhotos.length > 0 && <Button size="mini" fill="none" onClick={() => setSelecting(true)}>
           <CheckOutline /> 多选
         </Button>}
@@ -1499,6 +1614,8 @@ export default function FilesPage() {
       <Button size="small" disabled={!selected.size} onClick={() => setMoveRequest({ entries: withLivePairs(chosenEntries()) })}><ArrowsAltOutline /> 移动</Button>
       {inUnplaced && <Button size="small" disabled={!selected.size}
         onClick={() => setPlaceRequest({ rels: [...selected], count: selected.size })}><GlobalOutline /> 指定地点</Button>}
+      {albumBucket?.type === 'person' && <Button size="small" disabled={!selected.size}
+        onClick={reassignSelected}><UserOutline /> 不是此人</Button>}
       <Button size="small" color="danger" disabled={!selected.size} onClick={() => deleteEntries(chosenEntries())}><DeleteOutline /> 删除</Button>
       <Button size="small" fill="none" onClick={exitSelect}>取消</Button>
     </div>}
@@ -1605,6 +1722,10 @@ export default function FilesPage() {
       onCancel={() => setMoveRequest(null)} onConfirm={confirmMove} />}
 
     <PlacePicker request={placeRequest} onCancel={() => setPlaceRequest(null)} onConfirm={confirmPlace} />
+
+    <PersonRename request={renameRequest} onCancel={() => setRenameRequest(null)} onConfirm={confirmRename} />
+
+    <PersonMerge request={mergeRequest} onCancel={() => setMergeRequest(null)} onConfirm={confirmMerge} />
 
     {/* 统一回收站：聚合所有在线盘的删除项，可恢复/彻底删除/清空 */}
     <Popup visible={trashOpen} onMaskClick={() => setTrashOpen(false)} bodyClassName="trash-popup">

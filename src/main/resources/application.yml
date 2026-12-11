@@ -95,6 +95,13 @@ album:
   scene-model: ${ALBUM_SCENE_MODEL:/app/config/ml/places_fp16.onnx}
   # 存量场景回填每轮上限（张），与向量回填同策略削峰
   scene-backfill-limit: ${ALBUM_SCENE_BACKFILL_LIMIT:2000}
+  # 人脸：YuNet 检测（OpenCV Zoo，MIT）+ MobileFaceNet 识别（insightface w600k_mbf）。任一缺失整体降级
+  face-det-model: ${ALBUM_FACE_DET_MODEL:/app/config/ml/yunet.onnx}
+  face-rec-model: ${ALBUM_FACE_REC_MODEL:/app/config/ml/w600k_mbf.onnx}
+  # 存量人脸扫描每轮上限（张），排在场景回填之后
+  face-backfill-limit: ${ALBUM_FACE_BACKFILL_LIMIT:1500}
+  # 人脸归属聚类：与人物质心余弦 ≥ 此值归入既有人物，否则新建未命名人物（宁拆勿错并，靠合并/纠错运营）
+  face-cluster-threshold: ${ALBUM_FACE_CLUSTER_THRESHOLD:0.5}
   # 离线逆地理最近城市最大半径（公里），超出归入「其他地点」，避免把远郊照片误标到遥远城市
   geocode-max-km: ${ALBUM_GEOCODE_MAX_KM:150}
 

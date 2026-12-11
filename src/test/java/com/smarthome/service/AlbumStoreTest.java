@@ -225,6 +225,69 @@ class AlbumStoreTest {
     }
 
     @Test
+    void faceReplaceMarksScannedAndContentChangeResets() {
+        store.upsertPhoto(row("盘/a.jpg", "盘", 100, 1000, 1L, null, -1));
+        assertThat(store.relsMissingFaces()).containsExactly("盘/a.jpg");
+        float[] vec = new float[512];
+        vec[0] = 1f;
+        store.replaceFaces("盘/a.jpg", List.of(new FaceService.Face(0.1, 0.1, 0.3, 0.3, 0.9f, vec)));
+        assertThat(store.relsMissingFaces()).isEmpty();
+        assertThat(store.unassignedFaces()).hasSize(1);
+        // 无脸照片也打标记：空列表替换后不再重扫
+        store.upsertPhoto(row("盘/b.jpg", "盘", 100, 1000, 2L, null, -1));
+        store.replaceFaces("盘/b.jpg", List.of());
+        assertThat(store.relsMissingFaces()).isEmpty();
+        // 内容变更 → faces_at 失效，重新待扫
+        store.upsertPhoto(row("盘/a.jpg", "盘", 200, 2000, 3L, null, -1));
+        assertThat(store.relsMissingFaces()).containsExactly("盘/a.jpg");
+    }
+
+    @Test
+    void personLifecycleMergeReassignCleanup() {
+        store.upsertPhoto(row("盘/a.jpg", "盘", 1, 1, 1L, null, -1));
+        store.upsertPhoto(row("盘/b.jpg", "盘", 1, 1, 2L, null, -1));
+        float[] vec = new float[512];
+        vec[0] = 1f;
+        store.replaceFaces("盘/a.jpg", List.of(new FaceService.Face(0.1, 0.1, 0.3, 0.3, 0.9f, vec)));
+        store.replaceFaces("盘/b.jpg", List.of(new FaceService.Face(0.2, 0.2, 0.3, 0.3, 0.8f, vec)));
+        long p1 = store.createPerson(null);
+        long p2 = store.createPerson("爸爸");
+        assertThat(p1).isPositive();
+        assertThat(store.personNames().get((int) p2)).isEqualTo("爸爸");
+        List<AlbumStore.FaceRow> faces = store.unassignedFaces();
+        store.updateFacePerson(faces.get(0).id(), (int) p1);
+        store.updateFacePerson(faces.get(1).id(), (int) p2);
+        assertThat(store.unassignedFaces()).isEmpty();
+        assertThat(store.assignedEmbeddingsByPerson().get((int) p1)).hasSize(1);
+        // 合并 p2 → p1
+        store.mergePersons(p2, p1);
+        assertThat(store.faceRefs()).allSatisfy(ref -> assertThat(ref.personId()).isEqualTo((int) p1));
+        // 纠错：把 b.jpg 的脸移出到新建人物
+        long p3 = store.createPerson(null);
+        assertThat(store.reassignFaces((int) p1, List.of("盘/b.jpg"), (int) p3)).isEqualTo(1);
+        store.renamePerson(p3, "妈妈");
+        assertThat(store.personNames().get((int) p3)).isEqualTo("妈妈");
+        // 空人物清理：p2 已删，再造一个无人脸人物应被清掉
+        long empty = store.createPerson(null);
+        store.cleanupEmptyPersons();
+        assertThat(store.personNames()).doesNotContainKey((int) empty);
+    }
+
+    @Test
+    void rekeyAndDeleteCascadeFaces() {
+        store.upsertPhoto(row("盘/a.jpg", "盘", 1, 1, 1L, null, -1));
+        float[] vec = new float[512];
+        vec[0] = 1f;
+        store.replaceFaces("盘/a.jpg", List.of(new FaceService.Face(0.1, 0.1, 0.3, 0.3, 0.9f, vec)));
+        long person = store.createPerson(null);
+        store.updateFacePerson(store.unassignedFaces().get(0).id(), (int) person);
+        store.rekey("盘/a.jpg", "盘/renamed.jpg", "renamed.jpg", "盘");
+        assertThat(store.faceRefs()).singleElement().satisfies(ref -> assertThat(ref.rel()).isEqualTo("盘/renamed.jpg"));
+        store.deletePhoto("盘/renamed.jpg");
+        assertThat(store.faceRefs()).isEmpty();
+    }
+
+    @Test
     void migratesLegacyDatabaseMissingPlaceSource() throws Exception {
         Path db = temp.resolve("legacy.db");
         try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + db);

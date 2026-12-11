@@ -42,16 +42,57 @@ public class AlbumController {
         return album.sceneBuckets();
     }
 
-    /** 按地点、相似组或场景取照片：place / group / scene 三选一。 */
+    @GetMapping("/persons")
+    public List<AlbumIndexService.PersonBucket> persons() {
+        return album.persons();
+    }
+
+    /** 按地点、相似组、场景或人物取照片：place / group / scene / person 四选一。 */
     @GetMapping("/photos")
     public List<AlbumIndexService.AlbumPhoto> photos(@RequestParam(required = false) String place,
                                                      @RequestParam(required = false) Integer group,
-                                                     @RequestParam(required = false) String scene) {
+                                                     @RequestParam(required = false) String scene,
+                                                     @RequestParam(required = false) Integer person) {
         if (place != null) return album.photosByPlace(place);
         if (group != null) return album.photosByGroup(group);
         if (scene != null) return album.photosByScene(scene);
-        throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "需指定 place、group 或 scene");
+        if (person != null) return album.photosByPerson(person);
+        throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "需指定 place、group、scene 或 person");
     }
+
+    @PostMapping("/person/rename")
+    public Map<String, Object> renamePerson(@RequestBody RenameRequest request) {
+        if (request.name() == null || request.name().isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "name 不能为空");
+        }
+        album.renamePerson(request.id(), request.name());
+        return Map.of("id", request.id(), "name", request.name().trim());
+    }
+
+    @PostMapping("/person/merge")
+    public Map<String, Object> mergePersons(@RequestBody MergeRequest request) {
+        if (request.from() == request.into()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "不能合并到自身");
+        }
+        album.mergePersons(request.from(), request.into());
+        return Map.of("merged", request.from(), "into", request.into());
+    }
+
+    /** 纠错：把某人物在选中照片里的脸移出；targetPersonId 缺省则新建未命名人物承接。 */
+    @PostMapping("/face/reassign")
+    public Map<String, Object> reassignFaces(@RequestBody ReassignRequest request) {
+        if (request.rels() == null || request.rels().isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "rels 不能为空");
+        }
+        int updated = album.reassignFaces(request.personId(), request.rels(), request.targetPersonId());
+        return Map.of("updated", updated);
+    }
+
+    public record RenameRequest(int id, String name) {}
+
+    public record MergeRequest(int from, int into) {}
+
+    public record ReassignRequest(int personId, List<String> rels, Integer targetPersonId) {}
 
     @GetMapping("/status")
     public AlbumIndexService.AlbumStatus status() {
