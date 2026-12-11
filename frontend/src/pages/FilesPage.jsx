@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ActionSheet, Button, Dialog, Input, Popup, ProgressBar, Toast } from 'antd-mobile'
 import { AddOutline, ArrowsAltOutline, AudioOutline, CameraOutline, CheckOutline, CloseOutline, ContentOutline, DeleteOutline, DownlandOutline, EditSOutline, FileOutline, FolderOutline, GlobalOutline, HistogramOutline, LeftOutline, LoopOutline, MoreOutline, PictureOutline, RedoOutline, TextOutline, VideoOutline } from 'antd-mobile-icons'
-import { api, apiBlob, fsAlias, fsAlbumPlaces, fsAlbumPhotosByGroup, fsAlbumPhotosByPlace, fsAlbumSimilar, fsAlbumStatus, fsContentUrl, fsDelete, fsEnrich, fsMove, fsPreviewUrl, fsThumbUrl, fsTrash, fsTrashEmpty, fsTrashPurge, fsTrashRestore, fsUploadUrl, fsZipUrl, isPlainBrowser, json, openExternalDownload, uploadFile } from '../api'
+import { api, apiBlob, fsAlias, fsAlbumAssignPlace, fsAlbumPlaces, fsAlbumPhotosByGroup, fsAlbumPhotosByPlace, fsAlbumSimilar, fsAlbumStatus, fsAlbumUnplaced, fsContentUrl, fsDelete, fsEnrich, fsMove, fsPreviewUrl, fsThumbUrl, fsTrash, fsTrashEmpty, fsTrashPurge, fsTrashRestore, fsUploadUrl, fsZipUrl, isPlainBrowser, json, openExternalDownload, uploadFile } from '../api'
 import { diag } from '../diag'
 
 function formatSize(size) {
@@ -268,6 +268,23 @@ function askConflict(name) {
   })
 }
 
+// 人工指定地点输入框：目录整批归置或已选照片批量打标共用
+function PlacePicker({ request, onCancel, onConfirm }) {
+  const [place, setPlace] = useState('')
+  useEffect(() => { if (request) setPlace('') }, [request])
+  const title = request?.dir != null
+    ? `归置目录「${request.dir || '根目录'}」（${request.count} 张）`
+    : `为已选 ${request?.count ?? 0} 张照片指定地点`
+  return <Dialog visible={!!request} title={title}
+    content={<div className="place-picker">
+      <Input placeholder="地点名称，如：西安市" value={place} onChange={setPlace} clearable />
+      <div className="place-picker-tip">人工地点夜间重索引不会覆盖</div>
+    </div>}
+    actions={[{ key: 'cancel', text: '取消' }, { key: 'ok', text: '确定', bold: true, disabled: !place.trim() }]}
+    onAction={action => { if (action.key === 'ok') onConfirm(place.trim()); else onCancel() }}
+    onClose={onCancel} />
+}
+
 // 移动目标选择器：可逐层浏览的目录树，选中一个文件夹后确认移动。
 // 源文件夹自身及其后代禁选（后端同样校验）；根「存储设备」层不可作为目标（必须进某块盘）。
 function MovePicker({ entries, onCancel, onConfirm }) {
@@ -388,6 +405,8 @@ export default function FilesPage() {
   const [albumLoading, setAlbumLoading] = useState(false)
   const [albumIndexing, setAlbumIndexing] = useState(false)
   const [albumTick, setAlbumTick] = useState(0) // 自增触发桶内照片重取（移动/删除/别名后刷新）
+  const [unplacedDirs, setUnplacedDirs] = useState([]) // 「其他地点」钻入时的目录归集条
+  const [placeRequest, setPlaceRequest] = useState(null) // {dir,count} 整目录归置 或 {rels,count} 选中打标
   const albumSilentRef = useRef(false) // tick 刷新时置 true：桶内照片墙不卸载，保留滚动位置
   const albumThumbsRef = useRef(new Map()) // 懒加载缩略图缓存 rel→objectURL
   const albumBucketRef = useRef(null)
@@ -663,6 +682,31 @@ export default function FilesPage() {
     albumThumbsRef.current.forEach(url => URL.revokeObjectURL(url))
     albumThumbsRef.current.clear()
   }, [])
+
+  // 「其他地点」钻入时拉取目录归集条（整批无定位的目录一眼看清），归置后随 tick 刷新
+  const inUnplaced = albumBucket?.type === 'place' && albumBucket.key === '其他地点'
+  useEffect(() => {
+    if (!inUnplaced) { setUnplacedDirs([]); return }
+    let alive = true
+    fsAlbumUnplaced().then(dirs => { if (alive) setUnplacedDirs(dirs || []) })
+      .catch(() => {})
+    return () => { alive = false }
+  }, [inUnplaced, albumTick])
+
+  async function confirmPlace(place) {
+    const request = placeRequest
+    setPlaceRequest(null)
+    if (!request) return
+    try {
+      const payload = request.dir != null ? { dir: request.dir, place } : { rels: request.rels, place }
+      const result = await fsAlbumAssignPlace(payload)
+      Toast.show({ icon: 'success', content: `已归置 ${result.updated} 张到「${result.place}」` })
+      albumSilentRef.current = true
+      setAlbumTick(t => t + 1)
+    } catch (error) {
+      Toast.show(error.message)
+    }
+  }
 
   // 宽屏判定：≥768px 用更多列，档位对应的列数查 TIER_COLS
   useEffect(() => {
@@ -1414,6 +1458,15 @@ export default function FilesPage() {
           <CheckOutline /> 多选
         </Button>}
       </div>
+      {inUnplaced && unplacedDirs.length > 0 && <div className="unplaced-dirs">
+        <div className="unplaced-dirs-tip">这些目录的照片整批无定位，可整组归置地点：</div>
+        {unplacedDirs.map(d => <div className="unplaced-dir" key={d.dir}>
+          <span className="unplaced-dir-name" title={d.dir}>{d.dir || '根目录'}</span>
+          <span className="unplaced-dir-count">{d.count} 张</span>
+          <Button size="mini" color="primary" fill="outline"
+            onClick={() => setPlaceRequest({ dir: d.dir, count: d.count })}>归置</Button>
+        </div>)}
+      </div>}
       {albumGroups.map((group, index) => {
         const label = dayLabel(group.day)
         return <section className="album-group" key={group.day} style={{ '--gi': Math.min(index, 6) }}>
@@ -1437,6 +1490,8 @@ export default function FilesPage() {
       <span className="select-count">已选 {selected.size} 项{selected.size ? ` · ${formatSize(activeEntries.filter(entry => selected.has(entry.path)).reduce((sum, entry) => sum + (entry.size || 0), 0))}` : ''}</span>
       <Button size="small" color="primary" disabled={!selected.size} onClick={downloadSelected}><DownlandOutline /> 下载</Button>
       <Button size="small" disabled={!selected.size} onClick={() => setMoveRequest({ entries: withLivePairs(chosenEntries()) })}><ArrowsAltOutline /> 移动</Button>
+      {inUnplaced && <Button size="small" disabled={!selected.size}
+        onClick={() => setPlaceRequest({ rels: [...selected], count: selected.size })}><GlobalOutline /> 指定地点</Button>}
       <Button size="small" color="danger" disabled={!selected.size} onClick={() => deleteEntries(chosenEntries())}><DeleteOutline /> 删除</Button>
       <Button size="small" fill="none" onClick={exitSelect}>取消</Button>
     </div>}
@@ -1541,6 +1596,8 @@ export default function FilesPage() {
 
     {moveRequest && <MovePicker entries={moveRequest.entries}
       onCancel={() => setMoveRequest(null)} onConfirm={confirmMove} />}
+
+    <PlacePicker request={placeRequest} onCancel={() => setPlaceRequest(null)} onConfirm={confirmPlace} />
 
     {/* 统一回收站：聚合所有在线盘的删除项，可恢复/彻底删除/清空 */}
     <Popup visible={trashOpen} onMaskClick={() => setTrashOpen(false)} bodyClassName="trash-popup">

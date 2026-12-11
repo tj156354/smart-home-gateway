@@ -349,6 +349,15 @@ p { color: #778096; margin-bottom: 0; }
 .album-drill-tile { min-width: 0; }
 .album-drill-tile .album-tile { width: 100%; }
 
+/* 「其他地点」目录归集条：整批无定位的目录一行一个，右侧「归置」按钮 */
+.unplaced-dirs { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 10px; padding: 10px 12px; border-radius: 12px; background: rgba(79, 110, 247, .07); border: 1px solid rgba(79, 110, 247, .18); }
+.unplaced-dirs-tip { font-size: 12px; color: #6b7488; margin-bottom: 2px; }
+.unplaced-dir { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.unplaced-dir-name { flex: 1; min-width: 0; font-size: 13px; color: #3a4356; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.unplaced-dir-count { font-size: 12px; color: #9aa2b3; flex-shrink: 0; }
+.place-picker { display: flex; flex-direction: column; gap: 8px; padding: 4px 0; }
+.place-picker-tip { font-size: 12px; color: #9aa2b3; }
+
 /* ===== 沉浸式预览：全屏暗色 + 顶部渐隐工具 + 底部详情栏 ===== */
 .preview-popup { display: flex; flex-direction: column; height: 86vh; border-radius: 18px 18px 0 0; background: var(--surface); padding-bottom: env(safe-area-inset-bottom); box-sizing: border-box; }
 .album-preview { height: 100vh; height: 100dvh; border-radius: 0; background: #0d1420; padding-bottom: 0; }
@@ -461,6 +470,9 @@ body.files-selecting .bottom-nav { display: none; }
 :root[data-theme="dark"] .bucket-label { color: #c3cadb; }
 :root[data-theme="dark"] .album-drill .drill-head { background: rgba(17, 24, 39, .9); }
 :root[data-theme="dark"] .drill-head strong { color: #c3cadb; }
+:root[data-theme="dark"] .unplaced-dirs { background: rgba(79, 110, 247, .12); border-color: rgba(79, 110, 247, .3); }
+:root[data-theme="dark"] .unplaced-dir-name { color: #c3cadb; }
+:root[data-theme="dark"] .unplaced-dirs-tip { color: #8b93a7; }
 /* 全局滚动条跟随主题配色，不用浏览器默认灰 */
 * { scrollbar-width: thin; scrollbar-color: #b9c3dd transparent; }
 ::-webkit-scrollbar { width: 8px; height: 8px; }

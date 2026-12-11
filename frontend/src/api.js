@@ -139,6 +139,9 @@ export const fsAlbumSimilar = () => api('/api/fs/album/similar')
 export const fsAlbumPhotosByPlace = place => api(`/api/fs/album/photos?place=${encodeURIComponent(place)}`)
 export const fsAlbumPhotosByGroup = group => api(`/api/fs/album/photos?group=${encodeURIComponent(group)}`)
 export const fsAlbumStatus = () => api('/api/fs/album/status')
+// 地点运营：「其他地点」按目录归集 + 人工批量指定地点（rels 或 dir 二选一，manual 来源重索引不覆盖）
+export const fsAlbumUnplaced = () => api('/api/fs/album/unplaced')
+export const fsAlbumAssignPlace = payload => api('/api/fs/album/place', json('POST', payload))
 
 // 批量下载：选中文件列表换一次性打包票据，再取 zip 直连地址（供系统浏览器下载）
 export async function fsZipUrl(paths) {
