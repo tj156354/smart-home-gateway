@@ -1,16 +1,12 @@
 import React, { useEffect, useState } from 'react'
 import { Button, Dialog, Input, Popup, Toast } from 'antd-mobile'
 import { App } from '@capacitor/app'
-import { apkDownloadUrl, nativeShellCode, openExternalDownload, updateMetaUrl } from '../api'
+import { apkDownloadUrl, nativeShellCode, openExternalDownload, publicIngress, updateMetaUrl } from '../api'
 import { clearDiag, diag, readDiag } from '../diag'
 import { currentEntry, fetchLatestEntry } from '../webupdate'
 
 const SERVER_KEY = 'smart_home_server_url'
-const LAN_URL = 'http://192.168.31.183:8090/'
-// 固定域名直连（dynv6 + TLS 8443，前缀轮换后服务端自愈）：外网主路线。
-// 旧硬编码 IPv6 字面量在 11-12 前缀轮换后已成死地址，改为运行时优先取 directUrl，常量仅兜底
-const DIRECT_URL_FALLBACK = 'https://j3160-x7k2m9.dns.army:8443/'
-const WAN_URL = 'https://n1-ha.tailbd9532.ts.net/app/'
+const INGRESS_KEY = 'smart_home_ingress_cache'
 
 function normalize(url) {
   let value = (url || '').trim()
@@ -20,21 +16,32 @@ function normalize(url) {
   return value
 }
 
+function readIngressCache() {
+  try { return JSON.parse(localStorage.getItem(INGRESS_KEY)) || {} } catch { return {} }
+}
+
 export default function SettingsPopup({ visible, onClose, onLogout }) {
   const [custom, setCustom] = useState(() => localStorage.getItem(SERVER_KEY) || '')
   const [shellVer, setShellVer] = useState('')
   const [diagText, setDiagText] = useState('')
   const [checking, setChecking] = useState(false)
-  const [directUrl, setDirectUrl] = useState(DIRECT_URL_FALLBACK)
+  const [entries, setEntries] = useState(readIngressCache)
   const current = `${location.origin}${new URL(document.baseURI).pathname}`
 
+  // 入口地址全部由服务端运行时下发（域名/内网 IP 轮换后无需重发网页包），上次结果缓存兜底
   useEffect(() => {
-    fetch('/api/public/ingress', { cache: 'no-store' })
-      .then(r => (r.ok ? r.json() : null))
-      .then(c => {
-        if (c && c.directUrl) setDirectUrl(normalize(c.directUrl))
-      })
-      .catch(() => {})
+    let alive = true
+    publicIngress().then(c => {
+      if (!alive || !c) return
+      const next = {
+        lan: normalize(c.lanUrl),
+        direct: normalize(c.directUrl),
+        funnel: normalize(c.funnelBase ? c.funnelBase.replace(/\/$/, '') + (c.funnelPrefix || '/app') : '')
+      }
+      setEntries(next)
+      try { localStorage.setItem(INGRESS_KEY, JSON.stringify(next)) } catch { /* 隐私模式下可能写不进去 */ }
+    }).catch(() => {})
+    return () => { alive = false }
   }, [])
 
   // 打开弹窗时读 APK 壳版本与诊断记录：UA 的 SmartHomeBuild/N 标记优先（远程页桥接必死，
@@ -151,14 +158,16 @@ export default function SettingsPopup({ visible, onClose, onLogout }) {
       <div className="settings-section">
         <span className="settings-label">服务器地址（下载来源）</span>
         <div className="settings-row">
-          <Button size="small" onClick={() => switchTo(LAN_URL, false)}>家里局域网</Button>
-          <Button size="small" onClick={() => switchTo(directUrl, false)}>固定域名外网</Button>
-          <Button size="small" onClick={() => switchTo(WAN_URL, false)}>Tailscale 外网</Button>
+          {entries.lan && <Button size="small" onClick={() => switchTo(entries.lan, false)}>家里局域网</Button>}
+          {entries.direct && <Button size="small" onClick={() => switchTo(entries.direct, false)}>固定域名外网</Button>}
+          {entries.funnel && <Button size="small" onClick={() => switchTo(entries.funnel, false)}>Tailscale 外网</Button>}
         </div>
         <div className="settings-row">
-          <Input placeholder="自定义地址，如 192.168.31.183:8090" value={custom} onChange={setCustom} />
+          <Input placeholder="自定义地址，如 192.168.1.10:8090" value={custom} onChange={setCustom} />
           <Button size="small" color="primary" onClick={() => switchTo(custom, true)}>切换并记住</Button>
         </div>
+        {!(entries.lan || entries.direct || entries.funnel)
+          && <p className="settings-tip">入口地址由服务器下发，暂时读取失败，请用上方自定义地址。</p>}
         <p className="settings-tip">切换后整个 APP 将从新地址打开，文件下载也来自该地址；下载经系统浏览器完成，文件保存在手机“下载/Download”目录。</p>
       </div>
       <div className="settings-section">

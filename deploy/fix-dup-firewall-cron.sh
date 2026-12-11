@@ -18,7 +18,7 @@ echo "=== B. 旧副本改为转发 ==="
 cp /usr/local/sbin/v6-firewall.sh "/usr/local/sbin/v6-firewall.sh.bak.$TS"
 cat > /usr/local/sbin/v6-firewall.sh <<'EOF'
 #!/bin/bash
-# 2026-11-13 废弃：本副本曾硬编码 LAN6='240e:35c:3f09:ae00::/64'，PD 前缀轮换后失效，
+# 2026-11-13 废弃：本副本曾硬编码 LAN6='<旧PD前缀>::/64'，PD 前缀轮换后失效，
 # 且与 /vol1/smarthome/scripts/v6-firewall.sh 通过两处 cron 互相覆盖 GUARD6。
 # 唯一权威实现在 /vol1；保留本路径只为兼容任何遗留引用。
 exec /vol1/smarthome/scripts/v6-firewall.sh "$@"

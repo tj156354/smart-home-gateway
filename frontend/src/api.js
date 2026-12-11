@@ -266,6 +266,13 @@ export async function openExternalDownload(url, { name = '', size = 0 } = {}) {
   window.location.href = abs
 }
 
+// 入口配置下发（公共端点、免鉴权）：写死绝对路径在 Funnel /app/ 子路径下会 404，必须走 withBase
+export async function publicIngress() {
+  const response = await fetch(withBase('/api/public/ingress'), { cache: 'no-store' })
+  if (!response.ok) throw new Error(`入口配置读取失败 (${response.status})`)
+  return response.json()
+}
+
 // 更新清单与 APK 安装包：由网关同源挂载在 /download/，局域网与外网 /app/ 子路径均可直达
 export const updateMetaUrl = () => withBase('/download/version.json')
 export const apkDownloadUrl = () => withBase('/download/SmartHome.apk')

@@ -51,7 +51,7 @@
 
 | 项 | 状态 | 证据 |
 |---|---|---|
-| `deploy/v6-firewall.sh` 硬编码 LAN6 前缀 BUG | 已修，动态取当前 /64，幂等重建自有链 | GUARD6 曾显示 `-s 240e:35c:3f32:8600::/64 -j ACCEPT`；root cron `*/5` + `@reboot` |
+| `deploy/v6-firewall.sh` 硬编码 LAN6 前缀 BUG | 已修，动态取当前 /64，幂等重建自有链 | GUARD6 曾显示 `-s <旧PD前缀>::/64 -j ACCEPT`；root cron `*/5` + `@reboot` |
 | dynv6 DDNS 上报 | 已部署 | `/vol1/smarthome/scripts/ddns-dynv6.sh`，TJ cron `*/5`，日志 `/vol1/smarthome/logs/ddns.log` |
 | 证书签发 + 自动续期 | 已部署（ZeroSSL） | `~/.acme.sh`（gitee 作者镜像，用户指定），TJ cron `16 3,9,15,21 * * *`，`Le_NextRenewTime=1801152789`（约 2027-01-26） |
 | 网关 8443 TLS 连接器 | 已部署 | `HttpsConnectorConfig.java`；证书 `CN=<直连域名>`，`Verify return code: 0 (ok)` |
@@ -69,9 +69,9 @@
 
 ```
 主机        membank (J3160 fnOS)，TJ@<主机SSH_IP>，uptime 6 分钟（刚重启过）
-PD 前缀     又轮换了一次：240e:35c:3f32:8600::/64  →  240e:35c:3f41:9700::/64
-当前稳定GUA 240e:35c:3f41:9700:2e0:70ff:fe89:2c5e
-另有地址    240e:35c:3f41:9700::8af/128（DHCPv6 IA_NA）、...:842d:8283:8600:4332/64（隐私临时）
+PD 前缀     又轮换了一次：<旧PD前缀>::/64  →  <当前PD前缀>::/64
+当前稳定GUA <有线GUA>
+另有地址    <DHCPv6地址>/128（DHCPv6 IA_NA）、...:<隐私临时地址>/64（隐私临时）
 网关        health=200；/api/public/ingress → directHealthy=false
 DDNS 日志   22:05:01 ERR no global v6 on enp2s0（开机早期 IPv6 还没起来，属正常瞬态）
             00:30:31 rc=0 resp=curl:(28) timed out  ← rc 是假的，见步骤 B
@@ -309,7 +309,7 @@ curl -sS -I https://<直连域名>:8443/ | head -5
 **章节结构**
 1. 主机与系统：J3160 fnOS（hostname membank）、TJ@<主机SSH_IP>、31.x 有线双地址、WiFi 备份已停用、N1 已退役且唯一性配置已移交
 2. 网络：光猫/小米路由 PPPoEv6、**PD 前缀每次重启轮换**、稳定 IID `2e0:70ff:fe89:2c5e`、IPv6 防火墙策略（路由关墙 + 主机 GUARD6 精准放行 8090/8443）、MSS 钳制 1400
-3. 域名与证书：dynv6 账号 `18700889044@163.com`、zone `<直连域名>`、token（值 + 主机路径 `/vol1/smarthome/secrets/dynv6.token`）、CA=ZeroSSL（**为什么不用 LE：dns.army 共享后缀限流**）、续期 cron、下次续期时间、acme.sh 来源=gitee 作者镜像
+3. 域名与证书：dynv6 账号 `<dynv6账号邮箱>`、zone `<直连域名>`、token（值 + 主机路径 `/vol1/smarthome/secrets/dynv6.token`）、CA=ZeroSSL（**为什么不用 LE：dns.army 共享后缀限流**）、续期 cron、下次续期时间、acme.sh 来源=gitee 作者镜像
 4. Tailscale：tailnet `<tailnet名>`、节点名 `n1-ha`、Funnel 公网域名与路径映射、容器与状态目录、node key 过期状态、管理台账号
 5. 服务与端口：8090 网关 HTTP / 8443 网关 HTTPS / 8123 HA / 1883 MQTT / 9001 Z2M / 5244 AList
 6. 账号密码表：已知的填（如 AList admin、HA、MQTT、GitHub、dynv6），**未知的标"待用户提供 / 密码管理器"，不要编造**

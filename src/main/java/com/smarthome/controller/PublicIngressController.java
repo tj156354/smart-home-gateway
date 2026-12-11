@@ -27,6 +27,7 @@ public class PublicIngressController {
     public Map<String, Object> ingress() {
         return Map.of(
                 "directUrl", ingress.getDirectUrl() == null ? "" : ingress.getDirectUrl(),
+                "lanUrl", ingress.getLanUrl() == null ? "" : ingress.getLanUrl(),
                 "funnelBase", ingress.getFunnelBase() == null ? "" : ingress.getFunnelBase(),
                 "funnelPrefix", "/app",
                 "directHealthy", health.isDirectHealthy());

@@ -15,6 +15,9 @@ public class IngressProperties {
     @Value("${ingress.direct-url:}")
     private String directUrl;
 
+    @Value("${ingress.lan-url:}")
+    private String lanUrl;
+
     @Value("${ingress.funnel-base:}")
     private String funnelBase;
 
@@ -38,6 +41,10 @@ public class IngressProperties {
 
     public String getDirectUrl() {
         return directUrl;
+    }
+
+    public String getLanUrl() {
+        return lanUrl;
     }
 
     public String getFunnelBase() {

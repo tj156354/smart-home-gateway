@@ -7,7 +7,7 @@ server:
     mime-types: text/html,text/css,text/javascript,application/javascript,application/json,image/svg+xml
     min-response-size: 1024
   # 链路取证访问日志：记录客户端IP/入口Host/请求/状态/发送字节/耗时ms/上传字节/UA，
-  # 用于区分 Funnel(ts.net)/直连(dns.army)/局域网 三条链路并算各自吞吐。目录相对 WORKDIR=/app → 挂载的 /app/logs。
+  # 用于区分 Funnel 中继/固定域名直连/局域网 三条链路并算各自吞吐。目录相对 WORKDIR=/app → 挂载的 /app/logs。
   tomcat:
     accesslog:
       enabled: true
@@ -126,6 +126,7 @@ management:
 # 真实入口域名不入仓库：生产必须在 .env 注入 INGRESS_DIRECT_URL / INGRESS_FUNNEL_BASE，留空则 302 与直连健康探测自动关闭
 ingress:
   direct-url: ${INGRESS_DIRECT_URL:}
+  lan-url: ${INGRESS_LAN_URL:}
   funnel-base: ${INGRESS_FUNNEL_BASE:}
   funnel-host-suffix: ${INGRESS_FUNNEL_HOST_SUFFIX:.ts.net}
   redirect-enabled: ${INGRESS_REDIRECT_ENABLED:true}
