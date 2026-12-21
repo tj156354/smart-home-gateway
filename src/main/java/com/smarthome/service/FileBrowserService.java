@@ -71,15 +71,21 @@ public class FileBrowserService {
     private final Map<String, String> aliases = new ConcurrentHashMap<>();
     /** 私有文件夹名（小写）：与现有用户名取并集判定，账号删除后仍保护其文件夹。 */
     private final Set<String> privateNames = ConcurrentHashMap.newKeySet();
+    /** 管理员专属盘的真实盘名（小写）：非管理员既看不到盘本身，也访问不了其中任何路径。 */
+    private final Set<String> adminOnlyDrives;
     private final ObjectMapper json = new ObjectMapper();
     private final SecureRandom random = new SecureRandom();
 
     public FileBrowserService(String directory, boolean requireMount) {
-        this(directory, requireMount, null, null, null, 0.85f, 2L * 1024 * 1024 * 1024);
+        this(directory, requireMount, null, null, null, 0.85f, 2L * 1024 * 1024 * 1024, "");
     }
 
     public FileBrowserService(String directory, boolean requireMount, UserRepository userRepository) {
-        this(directory, requireMount, userRepository, null, null, 0.85f, 2L * 1024 * 1024 * 1024);
+        this(directory, requireMount, userRepository, null, null, 0.85f, 2L * 1024 * 1024 * 1024, "");
+    }
+
+    public FileBrowserService(String directory, boolean requireMount, String adminOnlyDrives) {
+        this(directory, requireMount, null, null, null, 0.85f, 2L * 1024 * 1024 * 1024, adminOnlyDrives);
     }
 
     @Autowired
@@ -89,7 +95,8 @@ public class FileBrowserService {
                               AlbumStore albumStore,
                               ApplicationEventPublisher events,
                               @Value("${album.jpeg-quality:0.85}") float jpegQuality,
-                              @Value("${album.thumb-cache-max-bytes:2147483648}") long thumbCacheMax) {
+                              @Value("${album.thumb-cache-max-bytes:2147483648}") long thumbCacheMax,
+                              @Value("${file-browser.admin-only-drives:}") String adminOnlyDrives) {
         this.root = Paths.get(directory).toAbsolutePath().normalize();
         this.requireMount = requireMount;
         this.userRepository = userRepository;
@@ -97,6 +104,11 @@ public class FileBrowserService {
         this.events = events;
         this.jpegQuality = jpegQuality;
         this.thumbCacheMax = thumbCacheMax;
+        Set<String> hidden = new HashSet<>();
+        for (String name : (adminOnlyDrives == null ? "" : adminOnlyDrives).split(",")) {
+            if (!name.isBlank()) hidden.add(name.trim().toLowerCase(Locale.ROOT));
+        }
+        this.adminOnlyDrives = Set.copyOf(hidden);
         this.ticketService = new FsTicketService(this::resolve, this::relOf, this::usernameKeys, this::requireAccess);
     }
 
@@ -243,10 +255,20 @@ public class FileBrowserService {
     }
 
     public StatusView status() {
+        return statusOf(aliveDriveMounts());
+    }
+
+    /** 面向当前登录用户的容量视图：管理员专属盘对非管理员不计入设备数与容量。 */
+    public StatusView statusForViewer() {
+        List<Path> drives = aliveDriveMounts();
+        if (!isElevated()) drives = drives.stream().filter(d -> !isAdminOnlyRel(relOf(d))).toList();
+        return statusOf(drives);
+    }
+
+    private StatusView statusOf(List<Path> drives) {
         // 根目录是「多盘容器」（如 /mnt/usb），每块外接盘挂在它下面的一个子目录里。
         // requireMount=true（生产）：在线盘 = root 下源设备仍存在的挂载点，有一块即可用；
         // requireMount=false（本地开发）：退化为单目录判断。
-        List<Path> drives = aliveDriveMounts();
         boolean available;
         long total = 0;
         long free = 0;
@@ -365,14 +387,31 @@ public class FileBrowserService {
         return aliases.get(rel);
     }
 
-    /** 当前登录用户的可见性谓词（一次性捕获用户名集合，避免逐照片查库）；他人私有文件夹返回 false。 */
+    /** 当前登录用户的可见性谓词（一次性捕获用户名集合，避免逐照片查库）；他人私有文件夹与管理员专属盘返回 false。 */
     public Predicate<String> accessFilter() {
         Set<String> names = usernameKeys();
         String user = currentUsername();
+        boolean elevated = isElevated();
         return rel -> {
+            if (!elevated && isAdminOnlyRel(rel)) return false;
             String owner = privateOwnerOf(rel, names);
             return owner == null || owner.equalsIgnoreCase(user);
         };
+    }
+
+    /** 该路径是否落在管理员专属盘内（按第一层真实盘名判定，别名不影响）。 */
+    private boolean isAdminOnlyRel(String rel) {
+        if (adminOnlyDrives.isEmpty()) return false;
+        List<String> parts = partsOf(rel);
+        return !parts.isEmpty() && adminOnlyDrives.contains(parts.get(0).toLowerCase(Locale.ROOT));
+    }
+
+    /** 当前请求是否为主账号/管理员；索引等无 SecurityContext 的后台作业按非管理员处理。 */
+    private boolean isElevated() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null) return false;
+        return auth.getAuthorities().stream()
+                .anyMatch(a -> "ROLE_MASTER".equals(a.getAuthority()) || "ROLE_ADMIN".equals(a.getAuthority()));
     }
 
     /** 在线盘符名集合；本地开发（requireMount=false）返回 null 表示不过滤。 */
@@ -426,6 +465,9 @@ public class FileBrowserService {
     }
 
     private void requireAccess(String rel, Set<String> names) {
+        if (isAdminOnlyRel(rel) && !isElevated()) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "无权访问该存储设备");
+        }
         String owner = privateOwnerOf(rel, names);
         if (owner != null && !owner.equalsIgnoreCase(currentUsername())) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "无权访问他人私有文件夹");
@@ -468,11 +510,13 @@ public class FileBrowserService {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "目录不存在");
         }
         String currentUser = currentUsername();
+        boolean elevated = isElevated();
         List<Entry> entries = new ArrayList<>();
         try (Stream<Path> stream = Files.list(dir)) {
             stream.forEach(path -> {
                 String name = path.getFileName().toString();
                 if (name.startsWith(".") || isSystemName(name)) return; // 隐藏 .tmp/.thumbs 及 Windows 系统目录
+                if (!elevated && isAdminOnlyRel(relOf(path))) return; // 管理员专属盘对非管理员不可见
                 boolean isDir = Files.isDirectory(path);
                 String owner = isDir ? privateOwnerOf(relOf(path), names) : null;
                 if (owner != null && !owner.equalsIgnoreCase(currentUser)) return; // 他人私有文件夹不可见
@@ -838,12 +882,13 @@ public class FileBrowserService {
         return sb.toString();
     }
 
-    /** 统一回收站：聚合所有在线盘的 .trash；他人私有文件夹里删的东西对非主人不可见。 */
+    /** 统一回收站：聚合所有在线盘的 .trash；他人私有文件夹与管理员专属盘里删的东西对非管理员不可见。 */
     public List<TrashItem> trash() {
         List<Path> drives = requireMount ? aliveDriveMounts()
                 : (Files.isDirectory(root) ? List.of(root) : List.of());
         Set<String> names = usernameKeys();
         String currentUser = currentUsername();
+        boolean elevated = isElevated();
         List<TrashItem> items = new ArrayList<>();
         for (Path drive : drives) {
             Path trashDir = drive.resolve(".trash");
@@ -852,6 +897,7 @@ public class FileBrowserService {
                 for (Path bucket : buckets.filter(Files::isDirectory).toList()) {
                     TrashMeta meta = readTrashMeta(bucket);
                     if (meta == null) continue;
+                    if (!elevated && isAdminOnlyRel(meta.originalRel())) continue;
                     String owner = privateOwnerOf(meta.originalRel(), names);
                     if (owner != null && !owner.equalsIgnoreCase(currentUser)) continue;
                     items.add(new TrashItem(relOf(bucket), meta.name(), meta.originalRel(),

@@ -42,7 +42,7 @@ public class FileBrowserController {
 
     @GetMapping("/status")
     public FileBrowserService.StatusView status() {
-        return fs.status();
+        return fs.statusForViewer();
     }
 
     @GetMapping("/list")

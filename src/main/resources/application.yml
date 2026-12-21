@@ -79,6 +79,9 @@ family-space:
 file-browser:
   directory: ${FILE_BROWSER_DIR:./data/family-space}
   require-mount: ${FILE_BROWSER_REQUIRE_MOUNT:false}
+  # 管理员专属盘（真实盘名，逗号分隔，别名不算）：非管理员看不到盘、也访问不了其中路径，
+  # 相册归类查询同样过滤；索引本身仍照常扫描，管理员可见全量。
+  admin-only-drives: ${FILE_BROWSER_ADMIN_ONLY_DRIVES:}
 
 # 相册智能分类（阶段1：地点 + 相似）。索引库与缩略图 LRU 元数据存主机盘 root/.album/album.db，
 # 不随外接盘拔插丢失；夜间一次增量扫描 + 重聚类，白天上传/移动/删除经事件挂钩即时更新。

@@ -6,6 +6,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -589,5 +590,68 @@ class FileBrowserServiceTest {
         assertThatThrownBy(() -> service.restoreTrash("drive/a.txt"))
                 .isInstanceOf(ResponseStatusException.class)
                 .matches(ex -> ((ResponseStatusException) ex).getStatusCode().value() == 403);
+    }
+
+    /** 备用盘（真实盘名 TJ）设为管理员专属：非管理员看不到也进不去。 */
+    private FileBrowserService adminOnlyService() {
+        FileBrowserService service = new FileBrowserService(tempDir.toString(), false, "TJ");
+        service.prepareDirectories();
+        return service;
+    }
+
+    private void loginAs(String username, String role) {
+        SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
+                username, null, List.of(new SimpleGrantedAuthority("ROLE_" + role))));
+    }
+
+    @Test
+    void adminOnlyDriveInvisibleAndInaccessibleToMember() throws IOException {
+        FileBrowserService service = adminOnlyService();
+        Files.createDirectories(tempDir.resolve("影音文件"));
+        Files.createDirectories(tempDir.resolve("TJ"));
+        Files.writeString(tempDir.resolve("TJ/secret.jpg"), "x");
+
+        loginAs("member", "MEMBER");
+        assertThat(service.list("")).extracting(FileBrowserService.Entry::name).containsExactly("影音文件");
+        assertThatThrownBy(() -> service.list("TJ")).matches(FileBrowserServiceTest::is403);
+        assertThatThrownBy(() -> service.list("TJ/")).matches(FileBrowserServiceTest::is403);
+        assertThatThrownBy(() -> service.issueTicket("TJ/secret.jpg")).matches(FileBrowserServiceTest::is403);
+        assertThatThrownBy(() -> service.thumbnail("TJ/secret.jpg")).matches(FileBrowserServiceTest::is403);
+        assertThatThrownBy(() -> service.upload("TJ", tempDir.resolve("TJ/secret.jpg"), "a.jpg", "rename"))
+                .matches(FileBrowserServiceTest::is403);
+        assertThat(service.accessFilter().test("TJ/secret.jpg")).isFalse();
+        assertThat(service.accessFilter().test("影音文件/a.jpg")).isTrue();
+
+        loginAs("tj", "MASTER");
+        assertThat(service.list("")).extracting(FileBrowserService.Entry::name)
+                .containsExactlyInAnyOrder("影音文件", "TJ");
+        assertThat(service.list("TJ")).extracting(FileBrowserService.Entry::name).contains("secret.jpg");
+        assertThat(service.accessFilter().test("TJ/secret.jpg")).isTrue();
+
+        loginAs("admin", "ADMIN");
+        assertThat(service.list("")).hasSize(2);
+    }
+
+    @Test
+    void adminOnlyDriveTrashHiddenFromMemberAndRestoreBlocked() throws IOException {
+        FileBrowserService service = adminOnlyService();
+        Files.createDirectories(tempDir.resolve("影音文件"));
+        Files.createDirectories(tempDir.resolve("TJ"));
+        Files.writeString(tempDir.resolve("TJ/secret.jpg"), "x");
+        Files.writeString(tempDir.resolve("影音文件/open.jpg"), "y");
+
+        loginAs("tj", "MASTER");
+        service.delete("TJ/secret.jpg");
+        service.delete("影音文件/open.jpg");
+        assertThat(service.trash()).hasSize(2);
+        String hiddenId = service.trash().stream()
+                .filter(t -> t.originalPath().startsWith("TJ/")).findFirst().orElseThrow().id();
+
+        loginAs("member", "MEMBER");
+        assertThat(service.trash()).extracting(FileBrowserService.TrashItem::name).containsExactly("open.jpg");
+        assertThatThrownBy(() -> service.restoreTrash(hiddenId)).matches(FileBrowserServiceTest::is403);
+        assertThatThrownBy(() -> service.purgeTrash(hiddenId)).matches(FileBrowserServiceTest::is403);
+        assertThat(service.emptyTrash()).isEqualTo(1); // 只清掉看得见的那条
+        assertThat(Files.exists(tempDir.resolve("TJ/secret.jpg"))).isFalse();
     }
 }
