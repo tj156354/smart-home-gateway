@@ -56,6 +56,16 @@ public class UserAdminService {
         return UserView.from(users.save(user));
     }
 
+    /** 删除账号：连带撤销并清除其刷新令牌与权限授权。私有文件夹与其中的文件一律保留（不动家庭文件）。 */
+    @Transactional
+    public void delete(Long id) {
+        User user = users.findById(id).orElseThrow();
+        if (user.getRole() == UserRole.MASTER) throw new IllegalArgumentException("主账号不可删除");
+        refreshTokens.deleteByUser(user);
+        grants.deleteByUser(user);
+        users.delete(user);
+    }
+
     @Transactional
     public void resetPassword(Long id, String password) {
         if (password == null || password.length() < 8 || password.length() > 72) {

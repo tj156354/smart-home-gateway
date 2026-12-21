@@ -79,6 +79,15 @@ public class AdminController {
         return user;
     }
 
+    @DeleteMapping("/users/{id}")
+    public Map<String, String> deleteUser(@PathVariable Long id, Authentication actor) {
+        String username = userAdmin.list().stream().filter(item -> item.id().equals(id))
+                .findFirst().map(UserView::username).orElse(String.valueOf(id));
+        userAdmin.delete(id);
+        audit.record(actor.getName(), "USER_DELETE", username, null, true);
+        return Map.of("status", "deleted");
+    }
+
     @PostMapping("/users/{id}/password")
     public void resetPassword(@PathVariable Long id, @RequestBody PasswordRequest request, Authentication actor) {
         userAdmin.resetPassword(id, request.password());

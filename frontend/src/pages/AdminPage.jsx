@@ -19,6 +19,9 @@ export default function AdminPage({ initialTab }) {
   const [rules, setRules] = useState([])
   const [dragged, setDragged] = useState(null)
   const [grantUser, setGrantUser] = useState(null)
+  const [editUser, setEditUser] = useState(null)
+  const [editName, setEditName] = useState('')
+  const [editRole, setEditRole] = useState('MEMBER')
   const [grants, setGrants] = useState([])
   const [spaceStatus, setSpaceStatus] = useState(null)
 
@@ -71,6 +74,28 @@ export default function AdminPage({ initialTab }) {
     try {
       await api(`/api/admin/users/${user.id}`, json('PATCH', { enabled }))
       await load()
+    } catch (error) { Toast.show(error.message) }
+  }
+
+  function openEdit(user) {
+    setEditUser(user); setEditName(user.displayName); setEditRole(user.role)
+  }
+
+  async function saveEdit() {
+    try {
+      await api(`/api/admin/users/${editUser.id}`, json('PATCH', { displayName: editName, role: editRole }))
+      Toast.show('已保存'); setEditUser(null); await load()
+    } catch (error) { Toast.show(error.message) }
+  }
+
+  async function removeUser(user) {
+    const ok = await Dialog.confirm({
+      content: `删除账号「${user.displayName}（${user.username}）」？其私有文件夹和里面的文件会保留，不会被删除。`
+    })
+    if (!ok) return
+    try {
+      await api(`/api/admin/users/${user.id}`, { method: 'DELETE' })
+      Toast.show('账号已删除'); await load()
     } catch (error) { Toast.show(error.message) }
   }
 
@@ -206,7 +231,19 @@ export default function AdminPage({ initialTab }) {
       </Form></Card>
       {users.map(user => <Card key={user.id} className="admin-card"><div className="form-line"><div><strong>{user.displayName}</strong><p>{user.username} · {user.role}</p></div>
         <Switch checked={user.enabled} disabled={user.role === 'MASTER'} onChange={enabled => toggleUser(user, enabled)} />
-        {user.role !== 'MASTER' && <Button size="small" onClick={() => openPermissions(user)}>权限</Button>}</div></Card>)}</section>}
+        <Button size="small" onClick={() => openEdit(user)}>编辑</Button>
+        {user.role !== 'MASTER' && <Button size="small" onClick={() => openPermissions(user)}>权限</Button>}
+        {user.role !== 'MASTER' && <Button size="small" color="danger" fill="outline" onClick={() => removeUser(user)}>删除</Button>}</div></Card>)}
+      <Dialog visible={!!editUser} title={`编辑账号 ${editUser?.username || ''}`}
+        content={<div className="content-stack">
+          <Input placeholder="称呼" value={editName} onChange={setEditName} clearable />
+          <select value={editRole} disabled={editUser?.role === 'MASTER'} onChange={event => setEditRole(event.target.value)}>
+            <option value="MEMBER">家庭成员</option><option value="GUEST">访客</option><option value="ADMIN">管理员</option>
+          </select>
+        </div>}
+        actions={[{ key: 'cancel', text: '取消' }, { key: 'ok', text: '保存', bold: true }]}
+        onAction={action => { if (action.key === 'ok') saveEdit(); else setEditUser(null) }}
+        onClose={() => setEditUser(null)} /></section>}
 
     {active === 'host' && <HostDashboard />}
 
