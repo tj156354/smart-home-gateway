@@ -19,6 +19,7 @@ export default function AdminPage({ initialTab }) {
   const [rules, setRules] = useState([])
   const [dragged, setDragged] = useState(null)
   const [grantUser, setGrantUser] = useState(null)
+  const [grantLoadingId, setGrantLoadingId] = useState(null)
   const [editUser, setEditUser] = useState(null)
   const [editName, setEditName] = useState('')
   const [editRole, setEditRole] = useState('MEMBER')
@@ -100,10 +101,15 @@ export default function AdminPage({ initialTab }) {
   }
 
   async function openPermissions(user) {
+    setGrantLoadingId(user.id)
     try {
+      // 必须先拉到该账号的权限再开弹窗：否则弹窗标题是本人、勾选框却是上一个账号的，保存会串号
+      const loaded = await api(`/api/admin/users/${user.id}/permissions`)
+      setGrants(loaded)
       setGrantUser(user)
-      setGrants(await api(`/api/admin/users/${user.id}/permissions`))
-    } catch (error) { Toast.show(error.message) }
+    } catch (error) {
+      Toast.show(`读取权限失败，请重试：${error.message}`)
+    } finally { setGrantLoadingId(null) }
   }
 
   function grantValue(type, id, control = false) {
@@ -232,7 +238,9 @@ export default function AdminPage({ initialTab }) {
       {users.map(user => <Card key={user.id} className="admin-card"><div className="form-line"><div><strong>{user.displayName}</strong><p>{user.username} · {user.role}</p></div>
         <Switch checked={user.enabled} disabled={user.role === 'MASTER'} onChange={enabled => toggleUser(user, enabled)} />
         <Button size="small" onClick={() => openEdit(user)}>编辑</Button>
-        {user.role !== 'MASTER' && <Button size="small" onClick={() => openPermissions(user)}>权限</Button>}
+        {user.role !== 'MASTER' && <Button size="small" loading={grantLoadingId === user.id}
+          disabled={grantLoadingId !== null && grantLoadingId !== user.id}
+          onClick={() => openPermissions(user)}>{grantLoadingId === user.id ? '读取中' : '权限'}</Button>}
         {user.role !== 'MASTER' && <Button size="small" color="danger" fill="outline" onClick={() => removeUser(user)}>删除</Button>}</div></Card>)}
       <Dialog visible={!!editUser} title={`编辑账号 ${editUser?.username || ''}`}
         content={<div className="content-stack">
