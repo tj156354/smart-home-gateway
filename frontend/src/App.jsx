@@ -31,6 +31,7 @@ const pages = [
 
 export default function App() {
   const [loading, setLoading] = useState(true)
+  const [bootError, setBootError] = useState(null)
   const [requiresSetup, setRequiresSetup] = useState(false)
   const [user, setUser] = useState(null)
   const [permissions, setPermissions] = useState({ elevated: false, pages: {} })
@@ -47,6 +48,7 @@ export default function App() {
 
   async function loadSession() {
     setLoading(true)
+    setBootError(null)
     try {
       const status = await api('/api/auth/status')
       setRequiresSetup(status.requiresSetup)
@@ -56,8 +58,9 @@ export default function App() {
         setPermissions(mine)
       }
     } catch (error) {
-      session.clear()
-      setUser(null)
+      // 401 已由 api() 统一清会话并广播 auth-expired；其余失败（主机未开机/502/断网）必须保留令牌，
+      // 否则在关机时段打开一次 App 就把刷新令牌清了，下次开机还得重新登录
+      setBootError(error.message || '连接不上家庭网关')
     } finally {
       setLoading(false)
     }
@@ -263,6 +266,11 @@ export default function App() {
   }), [permissions, user])
 
   if (loading) return <div className="center-screen"><DotLoading color="primary" /> 正在连接家庭网关</div>
+  if (bootError && !user) return <div className="center-screen boot-error">
+    <strong>连不上家庭网关</strong>
+    <p className="settings-tip">主机可能没开机，或当前网络不通。登录状态已保留，开机后点重试即可，不用重新登录。</p>
+    <Button color="primary" size="small" onClick={loadSession}>重试</Button>
+  </div>
   if (!user) return <LoginPage setup={requiresSetup} onSuccess={signedIn} />
 
   const value = { user, permissions, online, theme, logout }
