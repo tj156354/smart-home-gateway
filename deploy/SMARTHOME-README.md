@@ -35,3 +35,34 @@
 2. 容器挂载与本目录一一对应，排查问题先来这里
 3. 媒体盘为物理外接设备，挂载点统一 /mnt/usb，本目录仅放符号链接
 4. IP 约定：【2026-10-31 网段迁移】光猫已桥接、小米 BE3600 Pro 主路由拨号，J3160 静态 <主机SSH_IP>（SSH）+ <应用入口IP>（应用），网关 <路由网关IP>；旧 192.168.1.x 段作废，N1 退居冷备已退役
+
+## deploy/ 脚本索引（2026-12-21 收敛）
+
+> 脚本一律留档不删，但**只有下面「线上运维」一组是当前在用的**；其余为历史一次性排查/修复留档，
+> 复用前先确认结论是否仍成立。线上实际执行的副本在主机 `/vol1/smarthome/scripts/`，仓库改动需 scp 覆盖后才生效。
+
+**部署与校验（唯一入口）**
+- `verify-deploy.sh`　部署判据：重启后仍哈希一致才算成功（scp rc=0 不代表落盘，主机曾硬死机丢页缓存）
+- `deploy-web.sh`　　前端构建产物入 jar 的发布流程
+- `Dockerfile.runtime` / `compose.fnos.yaml` / `docker-compose.yml`　运行时镜像与编排
+
+**线上运维（主机 cron / 常驻）**
+- `ddns-dynv6.sh`　　DDNS 更新（cron）
+- `v6-firewall.sh` + `install-v6fw.sh`　IPv6 入站过滤与 MSS 钳制（cron + @reboot）
+- `dns-guard.sh`　　容器 DNS 兜底（cron */5，只 restart 不 recreate）
+- `funnel-keep.sh` + `install-funnel-keep.sh`　Funnel 黄金配置守护
+- `remount-usb-fnos.sh` / `remount-usb.sh` + `cron-smarthome-usb`　外接盘失效挂载自愈（fnOS / N1 两版）
+- `cpu-calm.sh` + `cpu-calm.service`　负载尖峰抑制
+- `z2m-autostart.sh` + `cron-smarthome-z2m`　Zigbee2MQTT 自启
+- `j3160-net.sh` / `j3160-net-31x.sh` / `j3160-wifi-new.sh` / `j3160-wifi-failover.sh`　有线/无线备份链路
+- `inventory-config.sh`　配置盘点
+- `setup-apk-dist.sh`　APK 同源分发（/download/）
+- `alist-start.sh` / `alist-add-local.sh` / `alist-reset-pwd.sh` / `deploy-alist.sh`　AList 运维
+- `vol1-rescue.sh`　存储池救援
+- `drv_connect.py`　盘符连接辅助
+
+**历史一次性留档（勿直接复用）**
+- 排查类：`diag-*.sh`、`wan-diag.sh`、`wan-serve.sh`、`cap-v6dl.sh`、`cap2.sh`、`dl-*.sh`、`ont-*.sh`
+- 修复类：`fix-*.sh`（结论已并入对应运维脚本或配置总账）
+- 旧发布流程：`deploy-all.sh`、`deploy-gw2.sh`、`deploy-gw3.sh`、`deploy-apk6/7/8.sh`、`deploy-subpath-fix*.sh`、`try-dl-xmir*.sh`
+- 退役相关：`n1-retire.sh`
