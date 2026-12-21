@@ -18,13 +18,16 @@ public class UserAdminService {
     private final PermissionGrantRepository grants;
     private final RefreshTokenRepository refreshTokens;
     private final PasswordEncoder passwordEncoder;
+    private final FileBrowserService files;
 
     public UserAdminService(UserRepository users, PermissionGrantRepository grants,
-                            RefreshTokenRepository refreshTokens, PasswordEncoder passwordEncoder) {
+                            RefreshTokenRepository refreshTokens, PasswordEncoder passwordEncoder,
+                            FileBrowserService files) {
         this.users = users;
         this.grants = grants;
         this.refreshTokens = refreshTokens;
         this.passwordEncoder = passwordEncoder;
+        this.files = files;
     }
 
     public List<UserView> list() {
@@ -40,7 +43,9 @@ public class UserAdminService {
         user.setDisplayName(displayName == null || displayName.isBlank() ? username.trim() : displayName.trim());
         user.setPasswordHash(passwordEncoder.encode(password));
         user.setRole(role == null ? UserRole.MEMBER : role);
-        return UserView.from(users.save(user));
+        UserView created = UserView.from(users.save(user));
+        files.createPrivateFolders(created.username());
+        return created;
     }
 
     @Transactional

@@ -304,6 +304,14 @@ p { color: #778096; margin-bottom: 0; }
 .folder-tile:hover { border-color: #b9c7ff; transform: translateY(-1px); }
 .folder-tile-icon { font-size: 34px; color: var(--primary); }
 .folder-tile-name { max-width: 100%; font-size: 12px; font-weight: 600; color: #4a5468; text-align: center; line-height: 1.35; word-break: break-all; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+/* 私有文件夹：仅本人可见，且不进相册自动归类，用琥珀色 + 锁图标 + 徽标与普通目录区分 */
+.folder-chip.private, .folder-tile.private { border-color: #e0b155; background: #fdf6e6; }
+.folder-chip.private:hover, .folder-tile.private:hover { border-color: #c9922f; }
+.folder-chip.private .folder-chip-icon, .folder-tile.private .folder-tile-icon { color: #b5822a; }
+.folder-private-tag { font-style: normal; font-size: 10px; font-weight: 700; color: #8a6114; background: rgba(224, 177, 85, .28); padding: 0 5px; margin-left: 5px; border-radius: 999px; }
+:root[data-theme="dark"] .folder-chip.private, :root[data-theme="dark"] .folder-tile.private { border-color: #7a5c22; background: #2a2416; }
+:root[data-theme="dark"] .folder-chip.private .folder-chip-icon, :root[data-theme="dark"] .folder-tile.private .folder-tile-icon { color: #e0b155; }
+:root[data-theme="dark"] .folder-private-tag { color: #f0d49a; background: rgba(224, 177, 85, .2); }
 .album-group { animation: album-rise .4s both; animation-delay: calc(var(--gi, 0) * 55ms); }
 @keyframes album-rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
 /* 日期头吸顶在 topbar(52px) 之下，滚动时始终知道当前看的是哪天 */

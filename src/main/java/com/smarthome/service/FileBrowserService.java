@@ -69,6 +69,8 @@ public class FileBrowserService {
     private final Map<String, Long> captureCache = new ConcurrentHashMap<>();
     /** 显示别名：key=相对路径，value=别名。只改展示不改磁盘真实文件名，持久化在 root/.aliases.json（主机盘，不随外接盘拔插丢失）。 */
     private final Map<String, String> aliases = new ConcurrentHashMap<>();
+    /** 私有文件夹名（小写）：与现有用户名取并集判定，账号删除后仍保护其文件夹。 */
+    private final Set<String> privateNames = ConcurrentHashMap.newKeySet();
     private final ObjectMapper json = new ObjectMapper();
     private final SecureRandom random = new SecureRandom();
 
@@ -109,6 +111,72 @@ public class FileBrowserService {
             // 外接硬盘未连接等场景不应阻止网关启动，状态接口会报告降级。
         }
         loadAliases();
+        loadPrivateNames();
+    }
+
+    /** 私有文件夹名登记（落主机盘）：账号删除后其文件夹仍按私有对待，不会因用户名消失而变公开。 */
+    private Path privateRegistryFile() {
+        return root.resolve(".private-folders.json");
+    }
+
+    private void loadPrivateNames() {
+        try {
+            if (Files.isRegularFile(privateRegistryFile())) {
+                List<String> saved = json.readValue(privateRegistryFile().toFile(),
+                        json.getTypeFactory().constructCollectionType(List.class, String.class));
+                privateNames.addAll(saved);
+            }
+        } catch (IOException | RuntimeException ignored) {
+            // 登记文件缺失/损坏时退化为按现有用户名判定，不阻断启动
+        }
+    }
+
+    private synchronized void savePrivateNames() {
+        try {
+            Files.createDirectories(root);
+            Path temp = root.resolve(".private-folders.json.tmp");
+            json.writeValue(temp.toFile(), List.copyOf(privateNames));
+            try {
+                Files.move(temp, privateRegistryFile(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException ex) {
+                Files.move(temp, privateRegistryFile(), StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (IOException ex) {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "私有文件夹登记保存失败", ex);
+        }
+    }
+
+    /** 建号即在每块盘下建该账号的私有文件夹（离线盘跳过，下次浏览时补建）。 */
+    public void createPrivateFolders(String username) {
+        if (username == null || username.isBlank()) return;
+        String name = username.trim();
+        if (privateNames.add(name.toLowerCase(Locale.ROOT))) savePrivateNames();
+        for (Path drive : privateFolderDrives()) {
+            try {
+                Files.createDirectories(drive.resolve(name));
+            } catch (IOException | RuntimeException ignored) {
+                // 盘未连接等场景不阻断建号
+            }
+        }
+    }
+
+    /** 私有文件夹挂在盘符下一级：生产只取在线盘，本地开发取根下所有非隐藏目录。 */
+    private List<Path> privateFolderDrives() {
+        if (requireMount) return aliveDriveMounts();
+        try (Stream<Path> stream = Files.list(root)) {
+            return stream.filter(Files::isDirectory)
+                    .filter(path -> {
+                        String name = path.getFileName().toString();
+                        return !name.startsWith(".") && !isSystemName(name);
+                    }).toList();
+        } catch (IOException | UncheckedIOException ex) {
+            return List.of();
+        }
+    }
+
+    /** 该路径是否落在某账号的私有文件夹内（相册自动归类据此整体跳过）。 */
+    public boolean isPrivateRel(String rel) {
+        return privateOwnerOf(rel, usernameKeys()) != null;
     }
 
     private Path aliasFile() {
@@ -339,8 +407,8 @@ public class FileBrowserService {
     }
 
     private Set<String> usernameKeys() {
-        Set<String> keys = new HashSet<>();
-        if (userRepository == null) return keys; // 单测无用户库：不做私有过滤
+        Set<String> keys = new HashSet<>(privateNames);
+        if (userRepository == null) return keys; // 单测无用户库：仅按登记名判定
         for (User user : userRepository.findAll()) keys.add(user.getUsername().toLowerCase(Locale.ROOT));
         return keys;
     }
@@ -382,6 +450,7 @@ public class FileBrowserService {
     private void ensurePrivateFolder(String rel) {
         String user = currentUsername();
         if (user == null || partsOf(rel).size() != 1) return;
+        if (privateNames.add(user.toLowerCase(Locale.ROOT))) savePrivateNames();
         try {
             Files.createDirectories(resolve(rel).resolve(user));
         } catch (IOException | RuntimeException ignored) {
@@ -405,10 +474,8 @@ public class FileBrowserService {
                 String name = path.getFileName().toString();
                 if (name.startsWith(".") || isSystemName(name)) return; // 隐藏 .tmp/.thumbs 及 Windows 系统目录
                 boolean isDir = Files.isDirectory(path);
-                if (isDir) {
-                    String owner = privateOwnerOf(relOf(path), names);
-                    if (owner != null && !owner.equalsIgnoreCase(currentUser)) return; // 他人私有文件夹不可见
-                }
+                String owner = isDir ? privateOwnerOf(relOf(path), names) : null;
+                if (owner != null && !owner.equalsIgnoreCase(currentUser)) return; // 他人私有文件夹不可见
                 long size = 0;
                 long modified = 0;
                 try {
@@ -418,7 +485,7 @@ public class FileBrowserService {
                     // 单个文件读取失败不影响整目录列举。
                 }
                 entries.add(new Entry(name, relOf(path), isDir, size, modified,
-                        isDir ? "dir" : kindOf(name), null, false, false, aliases.get(relOf(path))));
+                        isDir ? "dir" : kindOf(name), null, false, false, aliases.get(relOf(path)), owner != null));
             });
         } catch (IOException | UncheckedIOException ex) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "存储离线，读取目录失败（硬盘可能未连接）", ex);
@@ -465,7 +532,7 @@ public class FileBrowserService {
             boolean liveVideo = liveVideos.contains(entry.path());
             String category = MediaClassifier.tier1(entry.name(), entry.kind(), live, liveVideo);
             result.add(new Entry(entry.name(), entry.path(), false, entry.size(), entry.modified(),
-                    entry.kind(), category, live, liveVideo, entry.alias()));
+                    entry.kind(), category, live, liveVideo, entry.alias(), entry.privateDir()));
         }
         return result;
     }
@@ -584,7 +651,7 @@ public class FileBrowserService {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "创建文件夹失败", ex);
         }
         return new Entry(clean, relOf(target), true, 0, System.currentTimeMillis(), "dir", null, false, false,
-                aliases.get(relOf(target)));
+                aliases.get(relOf(target)), false);
     }
 
     /**
@@ -653,7 +720,7 @@ public class FileBrowserService {
             }
             String name = dest.getFileName().toString();
             moved.add(new Entry(name, relOf(dest), isDir, size, modified,
-                    isDir ? "dir" : kindOf(name), null, false, false, aliases.get(relOf(dest))));
+                    isDir ? "dir" : kindOf(name), null, false, false, aliases.get(relOf(dest)), false));
         }
         if (!moves.isEmpty()) publish(AlbumChangeEvent.move(moves));
         return moved;
@@ -916,7 +983,7 @@ public class FileBrowserService {
         if ("image".equals(kind)) splitMotionPhoto(dir, storedName, target, size, conflict);
         publish(AlbumChangeEvent.upload(List.of(relOf(target))));
         return new Entry(storedName, relOf(target), false, size, System.currentTimeMillis(), kind,
-                MediaClassifier.tier1(storedName, kind, false, false), false, false, aliases.get(relOf(target)));
+                MediaClassifier.tier1(storedName, kind, false, false), false, false, aliases.get(relOf(target)), false);
     }
 
     /** 动态照片拆分：上传的 JPEG 若内嵌 MP4（小米/安卓 Motion Photo），落盘后把视频抽成同主名 .mp4，
@@ -1210,7 +1277,7 @@ public class FileBrowserService {
     }
 
     public record Entry(String name, String path, boolean dir, long size, long modified, String kind,
-                        String category, boolean live, boolean liveVideo, String alias) {}
+                        String category, boolean live, boolean liveVideo, String alias, boolean privateDir) {}
 
     /** 回收站条目：id=桶相对路径（盘/.trash/桶号），供恢复/彻底删除接口消费。 */
     public record TrashItem(String id, String name, String originalPath, long deletedAt, String deletedBy,

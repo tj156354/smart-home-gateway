@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ActionSheet, Button, Dialog, Input, Popup, ProgressBar, Toast } from 'antd-mobile'
-import { AddOutline, ArrowsAltOutline, AudioOutline, CameraOutline, CheckOutline, CloseOutline, ContentOutline, DeleteOutline, DownlandOutline, EditSOutline, FileOutline, FolderOutline, GlobalOutline, HistogramOutline, LeftOutline, LoopOutline, MoreOutline, PictureOutline, RedoOutline, TextOutline, UserOutline, VideoOutline } from 'antd-mobile-icons'
+import { AddOutline, ArrowsAltOutline, AudioOutline, CameraOutline, CheckOutline, CloseOutline, ContentOutline, DeleteOutline, DownlandOutline, EditSOutline, FileOutline, FolderOutline, GlobalOutline, HistogramOutline, LeftOutline, LockOutline, LoopOutline, MoreOutline, PictureOutline, RedoOutline, TextOutline, UserOutline, VideoOutline } from 'antd-mobile-icons'
 import { api, apiBlob, fsAlias, fsAlbumAssignPlace, fsAlbumDocLabel, fsAlbumDocTypes, fsAlbumDocuments, fsAlbumFaceReassign, fsAlbumPersonMerge, fsAlbumPersonRename, fsAlbumPersons, fsAlbumPhotosByDoc, fsAlbumPhotosByGroup, fsAlbumPhotosByPerson, fsAlbumPhotosByPlace, fsAlbumPhotosByScene, fsAlbumPlaces, fsAlbumScenes, fsAlbumSimilar, fsAlbumStatus, fsAlbumUnplaced, fsContentUrl, fsDelete, fsEnrich, fsMove, fsPreviewUrl, fsThumbUrl, fsTrash, fsTrashEmpty, fsTrashPurge, fsTrashRestore, fsUploadUrl, fsZipUrl, isPlainBrowser, json, openExternalDownload, uploadFile } from '../api'
 import { diag } from '../diag'
 
@@ -148,12 +148,15 @@ function useLongPress(onTrigger, disabled) {
 // 文件夹卡片（横条 chip / 网格 tile 两种形态）：点击进入，长按弹操作菜单
 function FolderButton({ folder, variant, onOpen, onLongPress }) {
   const { handlers, consumeClick } = useLongPress(() => onLongPress(folder), false)
-  const cls = variant === 'chip' ? 'folder-chip' : 'folder-tile'
+  const priv = folder.privateDir
+  const cls = (variant === 'chip' ? 'folder-chip' : 'folder-tile') + (priv ? ' private' : '')
   const iconCls = variant === 'chip' ? 'folder-chip-icon' : 'folder-tile-icon'
+  const Icon = priv ? LockOutline : FolderOutline
+  const tag = priv ? <em className="folder-private-tag">私有</em> : null
   return <button className={cls} {...handlers} onClick={() => { if (!consumeClick()) onOpen(folder) }}>
-    <FolderOutline className={iconCls} />
-    {variant === 'chip' ? <span>{displayName(folder)}</span>
-      : <span className="folder-tile-name">{displayName(folder)}</span>}
+    <Icon className={iconCls} />
+    {variant === 'chip' ? <span>{displayName(folder)}{tag}</span>
+      : <span className="folder-tile-name">{displayName(folder)}{tag}</span>}
   </button>
 }
 
