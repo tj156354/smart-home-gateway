@@ -1066,6 +1066,20 @@ public class AlbumStore {
         }
     }
 
+    /** 回填阶段进度：一次扫描取向量/场景/人脸已扫张数（COUNT(列) 只数非空），
+     *  供前端区分「这一阶段还没轮到」与「跑完了确实没有」。 */
+    public synchronized int[] backfillProgress() {
+        int[] zero = {0, 0, 0};
+        if (conn == null) return zero;
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(
+                     "SELECT COUNT(emb), COUNT(scene), COUNT(faces_at) FROM photo WHERE status='ok'")) {
+            return rs.next() ? new int[]{rs.getInt(1), rs.getInt(2), rs.getInt(3)} : zero;
+        } catch (SQLException ex) {
+            return zero;
+        }
+    }
+
     @PreDestroy
     public synchronized void close() {
         if (conn != null) {

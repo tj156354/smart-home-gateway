@@ -42,6 +42,20 @@ class AlbumStoreTest {
     }
 
     @Test
+    void backfillProgressCountsEachStageSeparately() {
+        store.upsertPhoto(row("盘/a.jpg", "盘", 1, 1, 1, null, -1));
+        store.upsertPhoto(row("盘/b.jpg", "盘", 1, 1, 2, null, -1));
+        store.upsertPhoto(row("盘/c.jpg", "盘", 1, 1, 3, null, -1));
+        assertThat(store.backfillProgress()).containsExactly(0, 0, 0);
+
+        store.updateEmbedding("盘/a.jpg", new byte[]{1, 2});
+        store.updateEmbedding("盘/b.jpg", new byte[]{3, 4});
+        store.updateScene("盘/a.jpg", "beach", 0.9);
+        assertThat(store.backfillProgress()).containsExactly(2, 1, 0);
+        assertThat(store.photoCount()).isEqualTo(3);
+    }
+
+    @Test
     void upsertAndGetRoundTrip() {
         store.upsertPhoto(row("盘/照片/a.jpg", "盘", 100, 1000, 123L, "北京市", -1));
         PhotoRow got = store.getPhoto("盘/照片/a.jpg");

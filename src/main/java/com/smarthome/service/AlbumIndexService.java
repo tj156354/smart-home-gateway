@@ -535,7 +535,8 @@ public class AlbumIndexService {
     public record SceneBucket(String scene, String label, int count, String coverRel) {}
 
     public record AlbumStatus(boolean available, int photos, int places, int groups,
-                              long thumbBytes, int thumbCount, String lastRun, boolean indexing) {}
+                              long thumbBytes, int thumbCount, String lastRun, boolean indexing,
+                              int embedded, int scened, int faceScanned) {}
 
     private List<PhotoRow> visiblePhotos() {
         if (!store.available()) return List.of();
@@ -807,8 +808,10 @@ public class AlbumIndexService {
     }
 
     public AlbumStatus status() {
+        int[] progress = store.backfillProgress();
         return new AlbumStatus(store.available(), store.photoCount(), places().size(), similarGroups().size(),
-                store.thumbTotalBytes(), store.thumbCount(), store.getMeta("last_run"), running.get());
+                store.thumbTotalBytes(), store.thumbCount(), store.getMeta("last_run"), running.get(),
+                progress[0], progress[1], progress[2]);
     }
 
     // ===== 地点运营：无地点照片按目录归集 + 人工批量打标 =====

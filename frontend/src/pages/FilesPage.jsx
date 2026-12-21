@@ -271,6 +271,33 @@ function askConflict(name) {
   })
 }
 
+// 索引分阶段回填（向量→场景→人脸），空分类必须说清是「这一阶段还没轮到」还是「跑完了确实没有」
+function albumEmptyTip(view, status) {
+  const total = status?.photos || 0
+  const done = view === 'person' ? status?.faceScanned : view === 'scene' ? status?.scened : null
+  const stage = view === 'person' ? '人脸扫描' : '场景识别'
+  if (done != null && total > 0) {
+    if (done === 0) return `${stage}尚未开始（排在向量回填、场景识别之后）：当前向量 ${status.embedded}/${total}、场景 ${status.scened}/${total}。主机开机时自动续跑，扫到这里才会有内容。`
+    if (done < total) return `${stage}已完成 ${done}/${total}，这部分里暂无可归类的照片；剩余照片主机开机时自动续跑。`
+    return view === 'person' ? '已扫完全部照片，未发现人脸。' : '已识别完全部照片，未得到场景分类。'
+  }
+  return view === 'place' ? '暂无地点分类：照片需含 GPS 信息，且后台索引已建立'
+    : view === 'scene' ? '暂无场景分类：后台索引建立后自动识别照片场景（海滩/山川/室内等）'
+    : view === 'person' ? '暂无人物：后台索引建立后自动聚类照片中的人脸，可命名/合并/纠错'
+    : view === 'doc' ? '暂无证件：进入任一分类多选照片「标注证件」，每类至少 3 张，夜间自动训练后归类'
+    : '暂无相似分组：后台索引建立后自动聚合相似照片'
+}
+
+// 进度条文案：不在索引中也要显示，否则主机关机或补跑触发前，空分类页看起来像坏了
+function AlbumProgressTip({ status }) {
+  if (!status?.photos) return null
+  const { photos, embedded, scened, faceScanned, indexing } = status
+  if (!indexing && embedded >= photos && scened >= photos && faceScanned >= photos) return null
+  return <div className="album-indexing-tip">
+    {indexing ? '索引进行中' : '索引未完成，主机开机时自动续跑'}：向量 {embedded}/{photos} · 场景 {scened}/{photos} · 人脸 {faceScanned}/{photos}
+  </div>
+}
+
 // 人工指定地点输入框：目录整批归置或已选照片批量打标共用
 function PlacePicker({ request, onCancel, onConfirm }) {
   const [place, setPlace] = useState('')
@@ -483,7 +510,7 @@ export default function FilesPage() {
   const [albumBucket, setAlbumBucket] = useState(null) // { type, key, label }
   const [albumPhotos, setAlbumPhotos] = useState([])
   const [albumLoading, setAlbumLoading] = useState(false)
-  const [albumIndexing, setAlbumIndexing] = useState(false)
+  const [albumProgress, setAlbumProgress] = useState(null)
   const [albumTick, setAlbumTick] = useState(0) // 自增触发桶内照片重取（移动/删除/别名后刷新）
   const [unplacedDirs, setUnplacedDirs] = useState([]) // 「其他地点」钻入时的目录归集条
   const [placeRequest, setPlaceRequest] = useState(null) // {dir,count} 整目录归置 或 {rels,count} 选中打标
@@ -728,7 +755,7 @@ export default function FilesPage() {
       .then(([buckets, st]) => {
         if (!alive) return
         setAlbumBuckets(buckets || [])
-        setAlbumIndexing(!!st?.indexing)
+        setAlbumProgress(st || null)
       })
       .catch(error => { if (alive) Toast.show(error.message) })
       .finally(() => { if (alive) setAlbumLoading(false) })
@@ -1598,7 +1625,7 @@ export default function FilesPage() {
 
     {/* 智能相册·分类桶网格（地点/相似）：封面 + 名称 + 数量，点击钻入 */}
     {!cwd && albumView !== 'all' && !albumBucket && !albumLoading && <div className="bucket-wall">
-      {albumIndexing && <div className="album-indexing-tip">索引建立中，分类结果会逐步完善…</div>}
+      <AlbumProgressTip status={albumProgress} />
       {albumBuckets.map(bucket => {
         const label = albumView === 'place' ? bucket.place
           : albumView === 'scene' ? bucket.label
@@ -1613,13 +1640,7 @@ export default function FilesPage() {
         return <BucketCard key={String(key)} coverRel={bucket.coverRel} label={label} count={bucket.count}
           cache={albumThumbsRef.current} onOpen={() => setAlbumBucket({ type: albumView, key, label, name: bucket.name })} />
       })}
-      {!albumBuckets.length && <div className="empty-tip">
-        {albumView === 'place' ? '暂无地点分类：照片需含 GPS 信息，且后台索引已建立'
-          : albumView === 'scene' ? '暂无场景分类：后台索引建立后自动识别照片场景（海滩/山川/室内等）'
-          : albumView === 'person' ? '暂无人物：后台索引建立后自动聚类照片中的人脸，可命名/合并/纠错'
-          : albumView === 'doc' ? '暂无证件：进入任一分类多选照片「标注证件」，每类至少 3 张，夜间自动训练后归类'
-          : '暂无相似分组：后台索引建立后自动聚合相似照片'}
-      </div>}
+      {!albumBuckets.length && <div className="empty-tip">{albumEmptyTip(albumView, albumProgress)}</div>}
     </div>}
 
     {/* 智能相册·桶内照片墙：按拍摄日期分组，复用相册瓷砖的预览/长按/多选交互 */}
