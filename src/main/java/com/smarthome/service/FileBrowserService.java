@@ -37,9 +37,7 @@ import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.security.SecureRandom;
-import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -52,9 +50,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
-import java.util.zip.Deflater;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipOutputStream;
 
 /**
  * 层级文件管理器：以配置目录（影音文件分区）为根，提供浏览/新建/删除/上传/下载/缩略图/预览能力。
@@ -62,8 +57,6 @@ import java.util.zip.ZipOutputStream;
  */
 @Service
 public class FileBrowserService {
-    private static final long TICKET_TTL_SECONDS = 300;
-    private static final int MAX_ZIP_FILES = 200;
     private static final int ENRICH_CACHE_MAX = 50000;
     private static final int XMP_SCAN_BYTES = 256 * 1024;
 
@@ -75,8 +68,7 @@ public class FileBrowserService {
     private final float jpegQuality;
     private final long thumbCacheMax;
     private final AtomicLong lastThumbEvict = new AtomicLong(0);
-    private final Map<String, Ticket> tickets = new ConcurrentHashMap<>();
-    private final Map<String, ZipTicket> zipTickets = new ConcurrentHashMap<>();
+    private final FsTicketService ticketService;
     /** tier2 探测缓存：key=path|size|modified，value=分类 key 或 ""（探测过未命中）；纯内存，重启后重探。 */
     private final Map<String, String> enrichCache = new ConcurrentHashMap<>();
     /** 拍摄时间探测缓存：key=path|size|modified，value=epoch millis（0=探测过但无 EXIF 日期）。 */
@@ -109,6 +101,7 @@ public class FileBrowserService {
         this.events = events;
         this.jpegQuality = jpegQuality;
         this.thumbCacheMax = thumbCacheMax;
+        this.ticketService = new FsTicketService(this::resolve, this::relOf, this::usernameKeys, this::requireAccess);
     }
 
     @PostConstruct
@@ -996,102 +989,21 @@ public class FileBrowserService {
 
     /** 供 <img>/<video> 直连的一次性票据。 */
     public String issueTicket(String rel) {
-        purgeTickets();
-        requireAccess(rel, usernameKeys());
-        Path target = resolve(rel);
-        if (!Files.isRegularFile(target)) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "文件不存在");
-        }
-        byte[] bytes = new byte[32];
-        random.nextBytes(bytes);
-        String token = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
-        tickets.put(token, new Ticket(rel, Instant.now().plusSeconds(TICKET_TTL_SECONDS)));
-        return token;
+        return ticketService.issueTicket(rel);
     }
 
     public Path requireTicket(String token) {
-        Ticket ticket = token == null ? null : tickets.get(token);
-        if (ticket == null || ticket.expiresAt().isBefore(Instant.now())) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "媒体票据无效或已过期");
-        }
-        Path path = resolve(ticket.rel());
-        if (!Files.isRegularFile(path)) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "文件不存在");
-        }
-        return path;
-    }
-
-    private void purgeTickets() {
-        Instant now = Instant.now();
-        tickets.entrySet().removeIf(entry -> entry.getValue().expiresAt().isBefore(now));
-        zipTickets.entrySet().removeIf(entry -> entry.getValue().expiresAt().isBefore(now));
+        return ticketService.requireTicket(token);
     }
 
     /** 批量下载票据：一次性，换取将多个文件打包为 zip 流式下载的资格。 */
     public String issueZipTicket(List<String> rels) {
-        purgeTickets();
-        if (rels == null || rels.isEmpty()) throw new IllegalArgumentException("未选择文件");
-        if (rels.size() > MAX_ZIP_FILES) throw new IllegalArgumentException("一次最多打包 " + MAX_ZIP_FILES + " 个文件");
-        Set<String> names = usernameKeys();
-        List<String> cleaned = new ArrayList<>();
-        Set<String> dedup = new HashSet<>();
-        for (String rel : rels) {
-            requireAccess(rel, names);
-            Path target = resolve(rel);
-            if (!Files.isRegularFile(target)) {
-                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "文件不存在：" + rel);
-            }
-            String key = relOf(target);
-            if (dedup.add(key)) cleaned.add(key);
-        }
-        byte[] bytes = new byte[32];
-        random.nextBytes(bytes);
-        String token = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
-        zipTickets.put(token, new ZipTicket(List.copyOf(cleaned), Instant.now().plusSeconds(TICKET_TTL_SECONDS)));
-        return token;
+        return ticketService.issueZipTicket(rels);
     }
 
-    /** 消费一次性 zip 票据，把选中文件边读边写入目标流（即 HTTP 响应体），不在内存/磁盘落地整包。
-     * 媒体文件已高度压缩，zip 用 NO_COMPRESSION 仅封装，避免浪费主机 CPU。 */
+    /** 消费一次性 zip 票据，把选中文件边读边写入目标流（即 HTTP 响应体）。 */
     public void writeZip(String token, java.io.OutputStream out) throws IOException {
-        ZipTicket ticket = token == null ? null : zipTickets.remove(token);
-        if (ticket == null || ticket.expiresAt().isBefore(Instant.now())) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "打包票据无效或已过期");
-        }
-        Set<String> usedNames = new HashSet<>();
-        ZipOutputStream zip = new ZipOutputStream(out);
-        zip.setLevel(Deflater.NO_COMPRESSION);
-        try {
-            for (String rel : ticket.rels()) {
-                Path path = resolve(rel);
-                if (!Files.isRegularFile(path)) {
-                    throw new ResponseStatusException(HttpStatus.NOT_FOUND, "文件不存在：" + rel);
-                }
-                zip.putNextEntry(new ZipEntry(uniqueEntryName(usedNames, path.getFileName().toString())));
-                Files.copy(path, zip);
-                zip.closeEntry();
-            }
-            zip.finish();
-        } finally {
-            try {
-                zip.close();
-            } catch (IOException ignored) {
-                // 响应流可能已被客户端中断，封装失败无需再抛。
-            }
-        }
-    }
-
-    /** zip 内重名文件自动追加序号，与硬盘上 uniqueTarget 的命名习惯一致。 */
-    private static String uniqueEntryName(Set<String> used, String name) {
-        if (used.add(name)) return name;
-        int dot = name.lastIndexOf('.');
-        String base = dot > 0 ? name.substring(0, dot) : name;
-        String ext = dot > 0 ? name.substring(dot) : "";
-        for (int i = 1; i < 10000; i++) {
-            String candidate = base + "(" + i + ")" + ext;
-            if (used.add(candidate)) return candidate;
-        }
-        return base + "_" + System.nanoTime() + ext;
+        ticketService.writeZip(token, out);
     }
 
     /** 网格缩略图（max 320px JPEG q85，约 34KB，较旧 PNG 省 ~78% 空间），仅图片可用。
@@ -1383,8 +1295,4 @@ public class FileBrowserService {
 
     public record StatusView(boolean available, String directory, long totalSpace, long freeSpace,
                              int driveCount, String message) {}
-
-    private record Ticket(String rel, Instant expiresAt) {}
-
-    private record ZipTicket(List<String> rels, Instant expiresAt) {}
 }
