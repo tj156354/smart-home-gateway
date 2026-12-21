@@ -278,7 +278,7 @@ public class AlbumIndexService {
         try {
             // 人脸启用时解码到 640（检测输入分辨率），否则语义 512 / 仅 dHash 320
             int decode = faces.enabled() ? 640 : embedder.enabled() ? 512 : 320;
-            BufferedImage img = FileBrowserService.decodeScaled(path, decode);
+            BufferedImage img = FsImageCodec.decodeScaled(path, decode);
             if (img != null) {
                 phash = PhotoHash.dHash(img);
                 float[] vec = embedder.embed(img);
@@ -313,7 +313,7 @@ public class AlbumIndexService {
             try {
                 Path path = fs.resolve(rel);
                 if (!Files.isRegularFile(path)) continue;
-                BufferedImage img = FileBrowserService.decodeScaled(path, 512);
+                BufferedImage img = FsImageCodec.decodeScaled(path, 512);
                 if (img == null) continue;
                 float[] vec = embedder.embed(img);
                 img.flush();
@@ -347,7 +347,7 @@ public class AlbumIndexService {
             try {
                 Path path = fs.resolve(rel);
                 if (!Files.isRegularFile(path)) continue;
-                BufferedImage img = FileBrowserService.decodeScaled(path, 320);
+                BufferedImage img = FsImageCodec.decodeScaled(path, 320);
                 if (img == null) continue;
                 SceneClassifier.Scene scene = scenes.classify(img);
                 img.flush();
@@ -381,7 +381,7 @@ public class AlbumIndexService {
             try {
                 Path path = fs.resolve(rel);
                 if (!Files.isRegularFile(path)) continue;
-                BufferedImage img = FileBrowserService.decodeScaled(path, 640);
+                BufferedImage img = FsImageCodec.decodeScaled(path, 640);
                 if (img == null) continue;
                 List<FaceService.Face> found = faces.detectAndEmbed(img);
                 img.flush();
