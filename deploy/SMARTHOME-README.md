@@ -42,9 +42,11 @@
 > 复用前先确认结论是否仍成立。线上实际执行的副本在主机 `/vol1/smarthome/scripts/`，仓库改动需 scp 覆盖后才生效。
 
 **部署与校验（唯一入口）**
-- `verify-deploy.sh`　部署判据：重启后仍哈希一致才算成功（scp rc=0 不代表落盘，主机曾硬死机丢页缓存）
-- `deploy-web.sh`　　前端构建产物入 jar 的发布流程
+- `deploy.sh`　　　　幂等部署：构建→上传暂存→sudo 替换→recreate→哈希+健康双判据；哈希已一致则跳过。sudo 密码从 stdin 读一次，不落盘
+- `diag.sh`　　　　　只读一站式体检：负载/磁盘/挂载/入口/相册索引进度/防火墙自检（`--logs` 追加容器日志）
+- `verify-deploy.sh`　单独比对本地构建与主机在跑 jar 的哈希（deploy.sh 已内置该判据）
 - `Dockerfile.runtime` / `compose.fnos.yaml` / `docker-compose.yml`　运行时镜像与编排
+- 排障速查见 `docs/排障手册.md`
 
 **线上运维（主机 cron / 常驻）**
 - `ddns-dynv6.sh`　　DDNS 更新（cron）
