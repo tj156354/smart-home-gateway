@@ -57,6 +57,7 @@ public class AlbumIndexService {
     private final int faceBackfillLimit;
     private final double faceClusterThreshold;
     private final double docThreshold;
+    private final long catchupMinIntervalMs;
     private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "album-index");
         t.setDaemon(true);
@@ -73,7 +74,8 @@ public class AlbumIndexService {
                              @Value("${album.scene-backfill-limit:2000}") int sceneBackfillLimit,
                              @Value("${album.face-backfill-limit:1500}") int faceBackfillLimit,
                              @Value("${album.face-cluster-threshold:0.5}") double faceClusterThreshold,
-                             @Value("${album.doc-threshold:0.6}") double docThreshold) {
+                             @Value("${album.doc-threshold:0.6}") double docThreshold,
+                             @Value("${album.catchup-min-hours:20}") double catchupMinHours) {
         this.fs = fs;
         this.store = store;
         this.geo = geo;
@@ -87,6 +89,7 @@ public class AlbumIndexService {
         this.faceBackfillLimit = faceBackfillLimit;
         this.faceClusterThreshold = faceClusterThreshold;
         this.docThreshold = docThreshold;
+        this.catchupMinIntervalMs = (long) (catchupMinHours * 3600_000L);
     }
 
     @jakarta.annotation.PostConstruct
@@ -101,6 +104,22 @@ public class AlbumIndexService {
     @Scheduled(cron = "${album.index-cron:0 0 2 * * *}")
     void nightlyIndex() {
         triggerReindex();
+    }
+
+    /** 主机夜里常关机，02:00 的 cron 多半错过：开机 10 分钟后起每 30 分钟查一次，
+     * 距上次完成超过 catchup-min-hours（默认 20 小时）才补跑一轮，仍是一天一次。 */
+    @Scheduled(initialDelayString = "${album.catchup-initial-delay-ms:600000}",
+            fixedDelayString = "${album.catchup-check-ms:1800000}")
+    void catchUpIndex() {
+        if (!store.available() || running.get() || fullPending.get()) return;
+        if (!dueForCatchUp(store.getMeta("last_run"), System.currentTimeMillis(), catchupMinIntervalMs)) return;
+        log.info("相册索引补跑：距上次完成已超过 {} 小时", catchupMinIntervalMs / 3600_000);
+        triggerReindex();
+    }
+
+    static boolean dueForCatchUp(String lastRun, long now, long minIntervalMs) {
+        if (lastRun == null) return true;
+        return now - Long.parseLong(lastRun) >= minIntervalMs;
     }
 
     @EventListener

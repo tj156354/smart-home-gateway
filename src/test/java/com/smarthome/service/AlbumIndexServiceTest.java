@@ -36,7 +36,7 @@ class AlbumIndexServiceTest {
         fs = new FileBrowserService(root.toString(), false);
         store = new AlbumStore(temp.resolve("album.db"));
         album = new AlbumIndexService(fs, store, new GeoCoder(150), new PhotoEmbedService(""),
-                new SceneClassifier(""), new FaceService("", ""), 10, 0.88, 2000, 2000, 1500, 0.5, 0.6);
+                new SceneClassifier(""), new FaceService("", ""), 10, 0.88, 2000, 2000, 1500, 0.5, 0.6, 20);
     }
 
     @AfterEach
@@ -250,6 +250,38 @@ class AlbumIndexServiceTest {
             assertThat(type.samples()).isEqualTo(2);
         });
         assertThat(album.photosByDoc("id_card")).extracting(AlbumIndexService.AlbumPhoto::rel).hasSize(4);
+    }
+
+    @Test
+    void catchUpDueOnlyAfterMinInterval() {
+        long now = 1_800_000_000_000L;
+        long day = 20 * 3600_000L;
+        assertThat(AlbumIndexService.dueForCatchUp(null, now, day)).isTrue();
+        assertThat(AlbumIndexService.dueForCatchUp(String.valueOf(now - day), now, day)).isTrue();
+        assertThat(AlbumIndexService.dueForCatchUp(String.valueOf(now - day + 1), now, day)).isFalse();
+        assertThat(AlbumIndexService.dueForCatchUp(String.valueOf(now), now, day)).isFalse();
+    }
+
+    @Test
+    void catchUpSkipsWhenRecentlyIndexedAndRunsWhenStale() throws Exception {
+        writeJpg(root.resolve("c1.jpg"), smooth(200, 150, 1));
+        album.triggerReindex();
+        awaitIndex();
+        assertThat(store.photoCount()).isEqualTo(1);
+
+        // 刚跑完：补跑应跳过，新增照片不会被索引
+        writeJpg(root.resolve("c2.jpg"), smooth(200, 150, 2));
+        album.catchUpIndex();
+        Thread.sleep(300);
+        assertThat(store.photoCount()).isEqualTo(1);
+
+        // 把上次完成时间拨到 21 小时前：补跑应触发并补齐新照片
+        store.setMeta("last_run", String.valueOf(System.currentTimeMillis() - 21 * 3600_000L));
+        album.catchUpIndex();
+        long deadline = System.currentTimeMillis() + 20_000;
+        while (store.photoCount() < 2 && System.currentTimeMillis() < deadline) Thread.sleep(50);
+        assertThat(store.photoCount()).isEqualTo(2);
+        assertThat(album.status().indexing()).isFalse();
     }
 
     @Test

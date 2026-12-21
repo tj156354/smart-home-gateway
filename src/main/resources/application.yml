@@ -90,6 +90,11 @@ album:
   thumb-cache-max-bytes: ${ALBUM_THUMB_CACHE_MAX:2147483648}
   # 每日一次夜间增量扫描 + 相似重聚类（用户要求自动查询 1 天 1 次，不要太频繁）
   index-cron: ${ALBUM_INDEX_CRON:0 0 2 * * *}
+  # 开机补跑：主机夜里常关机，02:00 多半错过。启动 10 分钟后起每 30 分钟查一次，
+  # 距上次完成超过 catchup-min-hours 才补一轮（默认 20 小时，仍是一天一次）
+  catchup-min-hours: ${ALBUM_CATCHUP_MIN_HOURS:20}
+  catchup-initial-delay-ms: ${ALBUM_CATCHUP_INITIAL_DELAY_MS:600000}
+  catchup-check-ms: ${ALBUM_CATCHUP_CHECK_MS:1800000}
   # 相似判定：dHash 汉明距离阈值，≤ 此值视为同一组（近似重复/连拍/同图不同压缩）
   similar-threshold: ${ALBUM_SIMILAR_THRESHOLD:10}
   # 语义相似：MobileCLIP2-S0 visual ONNX 模型路径（需同目录外置权重 visual.onnx.data）。
