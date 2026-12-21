@@ -29,6 +29,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
+import java.util.stream.Stream;
 
 /**
  * 相册索引器：夜间每日一次全量增量扫描 + 白天文件变更事件即时增量，单线程串行避免争抢主机 CPU/磁盘。
@@ -148,6 +149,21 @@ public class AlbumIndexService {
         });
     }
 
+    /** 清掉历史上已被索引的私有照片（含人脸/证件标注级联），此后私有目录整体不再进索引。 */
+    private void purgePrivateFolders(List<Path> roots) {
+        for (Path root : roots) {
+            if (!Files.isDirectory(root)) continue;
+            try (Stream<Path> children = Files.list(root)) {
+                for (Path child : children.filter(Files::isDirectory).toList()) {
+                    String rel = fs.relOf(child);
+                    if (fs.isPrivateRel(rel)) store.deletePrefix(rel);
+                }
+            } catch (IOException | RuntimeException ex) {
+                log.warn("私有目录清理跳过 {}: {}", root, ex.getMessage());
+            }
+        }
+    }
+
     private void handleEvent(AlbumChangeEvent event) {
         switch (event.type()) {
             case UPLOAD, RESTORE -> {
@@ -158,7 +174,9 @@ public class AlbumIndexService {
             }
             case MOVE -> {
                 for (Map.Entry<String, String> e : event.moves().entrySet()) {
-                    store.rekeyPrefix(e.getKey(), e.getValue(), FileBrowserService.driveOf(e.getValue()));
+                    // 移进私有目录 = 退出自动归类，直接删行；移出则照常改键
+                    if (fs.isPrivateRel(e.getValue())) store.deletePrefix(e.getKey());
+                    else store.rekeyPrefix(e.getKey(), e.getValue(), FileBrowserService.driveOf(e.getValue()));
                 }
             }
         }
@@ -166,6 +184,7 @@ public class AlbumIndexService {
 
     private void indexByRel(String rel) {
         try {
+            if (fs.isPrivateRel(rel)) return; // 私有文件夹不进自动归类
             Path path = fs.resolve(rel);
             if (!Files.isRegularFile(path)) return;
             String name = path.getFileName().toString();
@@ -188,6 +207,7 @@ public class AlbumIndexService {
             }
             Set<String> online = fs.onlineDriveNames();
             List<Path> roots = fs.onlineDriveRoots();
+            purgePrivateFolders(roots);
             Map<String, PhotoRow> existing = new HashMap<>();
             for (PhotoRow row : store.allPhotos()) existing.put(row.rel(), row);
             Set<String> seen = new HashSet<>();
@@ -200,7 +220,8 @@ public class AlbumIndexService {
                         public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
                             if (dir.equals(root)) return FileVisitResult.CONTINUE;
                             String name = dir.getFileName().toString();
-                            return FileBrowserService.isHiddenOrSystem(name)
+                            // 私有文件夹整体不参与自动归类（人物/场景/证件/相似/地点一律不进）
+                            return FileBrowserService.isHiddenOrSystem(name) || fs.isPrivateRel(fs.relOf(dir))
                                     ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
                         }
 

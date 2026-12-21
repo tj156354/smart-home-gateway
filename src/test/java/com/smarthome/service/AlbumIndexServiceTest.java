@@ -285,6 +285,26 @@ class AlbumIndexServiceTest {
     }
 
     @Test
+    void privateFolderPhotosAreNotIndexedAndLegacyRowsPurged() throws Exception {
+        Path drive = root.resolve("盘");
+        Files.createDirectories(drive.resolve("公开"));
+        fs.createPrivateFolders("alice"); // 建 盘/alice 并登记为私有
+        writeJpg(drive.resolve("公开/p.jpg"), smooth(200, 150, 1));
+        writeJpg(drive.resolve("alice/secret.jpg"), smooth(200, 150, 2));
+        // 模拟历史遗留：私有目录里的照片此前已被索引过
+        store.upsertPhoto(new AlbumStore.PhotoRow("盘/alice/old.jpg", "盘", "old.jpg", 1, 1, "image",
+                0, null, null, null, 0, -1, "ok", System.currentTimeMillis()));
+
+        album.triggerReindex();
+        awaitIndex();
+
+        assertThat(store.getPhoto("盘/公开/p.jpg")).isNotNull();
+        assertThat(store.getPhoto("盘/alice/secret.jpg")).isNull();
+        assertThat(store.getPhoto("盘/alice/old.jpg")).as("历史私有行应被清理").isNull();
+        assertThat(store.photoCount()).isEqualTo(1);
+    }
+
+    @Test
     void hiddenAndSystemDirsAreNotIndexed() throws Exception {
         Files.createDirectories(root.resolve(".trash"));
         writeJpg(root.resolve(".trash/deleted.jpg"), smooth(100, 100, 1));
