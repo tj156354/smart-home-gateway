@@ -2,6 +2,7 @@ import React, { useContext, useEffect, useMemo, useState } from 'react'
 import { AppContext } from '../App'
 import { api, json } from '../api'
 import { automationSummary } from '../utils'
+import LoadFailed from '../components/LoadFailed'
 import { Button, Card, Dialog, Empty, Input, Picker, Switch, Toast } from 'antd-mobile'
 
 const triggerOptions = [[
@@ -24,12 +25,14 @@ export default function AutomationsPage() {
   const [editing, setEditing] = useState(null)
   const [picker, setPicker] = useState(null)
   const elevated = permissions.elevated
+  const [loadError, setLoadError] = useState(null)
 
   async function load() {
     try {
       const [ruleList, entityList] = await Promise.all([api('/api/automations'), api('/api/ha/entities')])
       setRules(ruleList); setEntities(entityList)
-    } catch (error) { Toast.show(error.message) }
+      setLoadError(null)
+    } catch (error) { setLoadError(error.message || '读取失败') }
   }
   useEffect(() => { load() }, [])
 
@@ -116,6 +119,6 @@ export default function AutomationsPage() {
     {rules.length ? rules.map(rule => <Card key={rule.id} className="rule-card">
       <div className="form-line"><div><strong>{rule.name}</strong><p>{automationSummary(rule)}</p></div><Switch checked={rule.enabled} disabled /></div>
       <div className="button-row"><Button size="small" color="primary" onClick={() => run(rule)}>试运行</Button>{elevated && <><Button size="small" onClick={() => startEdit(rule)}>编辑</Button><Button size="small" color="danger" fill="none" onClick={() => remove(rule)}>删除</Button></>}</div>
-    </Card>) : <Empty description="尚未创建自动化规则" />}
+    </Card>) : loadError ? <LoadFailed error={loadError} onRetry={load} /> : <Empty description="尚未创建自动化规则" />}
   </div>
 }

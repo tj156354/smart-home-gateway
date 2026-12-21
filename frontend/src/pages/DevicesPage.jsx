@@ -3,13 +3,15 @@ import { Button, Checkbox, Empty, SearchBar, Switch, Toast } from 'antd-mobile'
 import { AppContext } from '../App'
 import { api, connectEvents, json } from '../api'
 import EntityCard from '../components/EntityCard'
+import LoadFailed from '../components/LoadFailed'
 import { splitPrimary, groupByDomain } from '../entityMeta'
 
 const UNGROUPED = '__ungrouped__'
 
 export default function DevicesPage() {
-  const { permissions } = useContext(AppContext)
-  const elevated = permissions.elevated
+  const { user } = useContext(AppContext)
+  // 子实体显隐走 /api/admin/*，后端限定 MASTER；elevated 含 ADMIN，用它会让管理员选完才吃 403
+  const isMaster = user?.role === 'MASTER'
   const [devices, setDevices] = useState([])
   const [entities, setEntities] = useState([])
   const [activeDevice, setActiveDevice] = useState(null)
@@ -18,13 +20,15 @@ export default function DevicesPage() {
   const [managing, setManaging] = useState(false)
   const [picked, setPicked] = useState(() => new Set())
   const [showSecondary, setShowSecondary] = useState(false)
+  const [loadError, setLoadError] = useState(null)
 
   async function load() {
     try {
       const [deviceList, list] = await Promise.all([api('/api/ha/devices'), api('/api/ha/entities')])
       setDevices(deviceList)
       setEntities(list)
-    } catch (error) { Toast.show(error.message) }
+      setLoadError(null)
+    } catch (error) { setLoadError(error.message || '读取失败') }
   }
 
   useEffect(() => {
@@ -111,14 +115,14 @@ export default function DevicesPage() {
       <strong>{card.name}</strong>
       <span className="device-card-meta">{card.meta || '未知品牌'}</span>
       <span className="device-card-count">{card.primary.length ? `主要 ${card.primary.length} · 共 ${card.list.length} 项` : `共 ${card.list.length} 项`}{card.list.some(item => !item.available) ? ' · 含离线' : ''}</span>
-    </button>)}</div> : <Empty description="没有匹配的设备" />}
+    </button>)}</div> : loadError ? <LoadFailed error={loadError} onRetry={load} /> : <Empty description="没有匹配的设备" />}
   </div>
 
   return <div className="content-stack">
     <div className="device-toolbar">
       <Button size="small" onClick={() => { setActiveDevice(null); setManaging(false); setPicked(new Set()) }}>返回</Button>
       <strong className="device-detail-title">{current.name}</strong>
-      {elevated && <Button size="small" color="primary" fill={managing ? 'solid' : 'none'}
+      {isMaster && <Button size="small" color="primary" fill={managing ? 'solid' : 'none'}
         onClick={() => { setManaging(!managing); setPicked(new Set()) }}>{managing ? '退出管理' : '管理子实体'}</Button>}
     </div>
     <div className="result-meta">{managing

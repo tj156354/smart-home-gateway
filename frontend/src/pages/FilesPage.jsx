@@ -3,6 +3,7 @@ import { ActionSheet, Button, Dialog, Input, Popup, ProgressBar, Toast } from 'a
 import { AddOutline, ArrowsAltOutline, AudioOutline, CameraOutline, CheckOutline, CloseOutline, ContentOutline, DeleteOutline, DownlandOutline, EditSOutline, FileOutline, FolderOutline, GlobalOutline, HistogramOutline, LeftOutline, LockOutline, LoopOutline, MoreOutline, PictureOutline, RedoOutline, TextOutline, UserOutline, VideoOutline } from 'antd-mobile-icons'
 import { api, apiBlob, fsAlias, fsAlbumAssignPlace, fsAlbumDocLabel, fsAlbumDocTypes, fsAlbumDocuments, fsAlbumFaceReassign, fsAlbumPersonMerge, fsAlbumPersonRename, fsAlbumPersons, fsAlbumPhotosByDoc, fsAlbumPhotosByGroup, fsAlbumPhotosByPerson, fsAlbumPhotosByPlace, fsAlbumPhotosByScene, fsAlbumPlaces, fsAlbumScenes, fsAlbumSimilar, fsAlbumStatus, fsAlbumUnplaced, fsContentUrl, fsDelete, fsEnrich, fsMove, fsPreviewUrl, fsThumbUrl, fsTrash, fsTrashEmpty, fsTrashPurge, fsTrashRestore, fsUploadUrl, fsZipUrl, isPlainBrowser, json, openExternalDownload, uploadFile } from '../api'
 import { diag } from '../diag'
+import LoadFailed from '../components/LoadFailed'
 
 function formatSize(size) {
   if (size >= 1024 * 1024 * 1024) return `${(size / 1024 / 1024 / 1024).toFixed(1)} GB`
@@ -449,6 +450,7 @@ export default function FilesPage() {
   const [cwd, setCwd] = useState('')
   const [status, setStatus] = useState(null)
   const [entries, setEntries] = useState([])
+  const [listError, setListError] = useState(null)
   const [loading, setLoading] = useState(false)
   const [thumbs, setThumbs] = useState({})
   const [progress, setProgress] = useState(null)
@@ -511,6 +513,8 @@ export default function FilesPage() {
   const [albumPhotos, setAlbumPhotos] = useState([])
   const [albumLoading, setAlbumLoading] = useState(false)
   const [albumProgress, setAlbumProgress] = useState(null)
+  const [albumError, setAlbumError] = useState(null)
+  const [albumRetry, setAlbumRetry] = useState(0)
   const [albumTick, setAlbumTick] = useState(0) // 自增触发桶内照片重取（移动/删除/别名后刷新）
   const [unplacedDirs, setUnplacedDirs] = useState([]) // 「其他地点」钻入时的目录归集条
   const [placeRequest, setPlaceRequest] = useState(null) // {dir,count} 整目录归置 或 {rels,count} 选中打标
@@ -594,6 +598,7 @@ export default function FilesPage() {
     try {
       const list = await api(`/api/fs/list?path=${encodeURIComponent(path)}`)
       setEntries(list)
+      setListError(null)
       const alive = new Set(list.filter(item => item.kind === 'image').map(item => item.path))
       Object.keys(thumbsRef.current).forEach(p => {
         if (!alive.has(p)) { URL.revokeObjectURL(thumbsRef.current[p]); delete thumbsRef.current[p] }
@@ -630,7 +635,8 @@ export default function FilesPage() {
         })
         .catch(() => {})
     } catch (error) {
-      Toast.show(error.message)
+      // 读取失败不能画成「没有内容」：否则弱网/主机关机看起来像硬盘没插或文件夹空了
+      setListError(error.message || '读取失败')
       setEntries([])
     } finally {
       if (!silent) setLoading(false)
@@ -756,11 +762,12 @@ export default function FilesPage() {
         if (!alive) return
         setAlbumBuckets(buckets || [])
         setAlbumProgress(st || null)
+        setAlbumError(null)
       })
-      .catch(error => { if (alive) Toast.show(error.message) })
+      .catch(error => { if (alive) { setAlbumBuckets([]); setAlbumError(error.message || '读取失败') } })
       .finally(() => { if (alive) setAlbumLoading(false) })
     return () => { alive = false }
-  }, [cwd, albumView, albumBucket])
+  }, [cwd, albumView, albumBucket, albumRetry])
 
   // 钻入某个桶时拉取照片，映射成与目录条目同构的对象（path=rel），并补拍摄时间供预览详情用；
   // 操作后的 tick 刷新走静默模式（不置 albumLoading），照片墙不卸载、滚动位置保留
@@ -1619,7 +1626,8 @@ export default function FilesPage() {
           </div>
         </section>
       })}
-      {!entries.length && !progress && <div className="empty-tip">{cwd ? '此文件夹为空，点击“上传”添加照片或视频，或“新建”创建文件夹' : '暂无可浏览的存储设备，请确认硬盘已插入主机'}</div>}
+      {!entries.length && !progress && listError && <LoadFailed error={listError} onRetry={() => loadList(cwdRef.current)} />}
+      {!entries.length && !progress && !listError && <div className="empty-tip">{cwd ? '此文件夹为空，点击“上传”添加照片或视频，或“新建”创建文件夹' : '暂无可浏览的存储设备，请确认硬盘已插入主机'}</div>}
       {category && entries.length > 0 && !groups.length && <div className="empty-tip">该分类下暂无内容，切换其它分类或返回全部查看</div>}
     </div>}
 
@@ -1640,7 +1648,8 @@ export default function FilesPage() {
         return <BucketCard key={String(key)} coverRel={bucket.coverRel} label={label} count={bucket.count}
           cache={albumThumbsRef.current} onOpen={() => setAlbumBucket({ type: albumView, key, label, name: bucket.name })} />
       })}
-      {!albumBuckets.length && <div className="empty-tip">{albumEmptyTip(albumView, albumProgress)}</div>}
+      {!albumBuckets.length && albumError && <LoadFailed error={albumError} onRetry={() => setAlbumRetry(n => n + 1)} />}
+      {!albumBuckets.length && !albumError && <div className="empty-tip">{albumEmptyTip(albumView, albumProgress)}</div>}
     </div>}
 
     {/* 智能相册·桶内照片墙：按拍摄日期分组，复用相册瓷砖的预览/长按/多选交互 */}
