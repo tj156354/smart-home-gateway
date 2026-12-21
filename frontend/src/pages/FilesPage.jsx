@@ -261,10 +261,10 @@ function askConflict(name) {
   return new Promise(resolve => {
     const handler = Dialog.show({
       title: '文件重名',
-      content: `「${name}」在目标目录已存在，要覆盖还是忽略？`,
+      content: `「${name}」在目标目录已存在。覆盖会把旧文件移入回收站（可恢复），忽略则保留旧文件、跳过这张。`,
       actions: [
         [{ key: 'overwrite', text: '覆盖' }, { key: 'skip', text: '忽略' }],
-        [{ key: 'allOverwrite', text: '全部覆盖', bold: true }, { key: 'allSkip', text: '全部忽略' }],
+        [{ key: 'allOverwrite', text: '全部覆盖' }, { key: 'allSkip', text: '全部忽略' }],
       ],
       onAction: action => { handler.close(); resolve(action.key) },
     })

@@ -576,6 +576,39 @@ class FileBrowserServiceTest {
     }
 
     @Test
+    void overwriteUploadSendsOldFileToTrashInsteadOfDestroyingIt() throws IOException {
+        FileBrowserService service = service();
+        Files.writeString(tempDir.resolve("a.jpg"), "old");
+        Path temp = tempDir.resolve(".upload-overwrite");
+        Files.writeString(temp, "new");
+
+        service.upload("", temp, "a.jpg", "overwrite");
+
+        assertThat(Files.readString(tempDir.resolve("a.jpg"))).isEqualTo("new");
+        List<FileBrowserService.TrashItem> trash = service.trash();
+        assertThat(trash).hasSize(1);
+        assertThat(trash.get(0).name()).isEqualTo("a.jpg");
+        assertThat(trash.get(0).originalPath()).isEqualTo("a.jpg");
+        assertThat(Files.readString(tempDir.resolve(trash.get(0).id()).resolve("data/a.jpg"))).isEqualTo("old");
+    }
+
+    @Test
+    void overwriteUploadNeverReplacesSameNamedDirectory() throws IOException {
+        FileBrowserService service = service();
+        Files.createDirectories(tempDir.resolve("照片"));
+        Files.writeString(tempDir.resolve("照片/keep.jpg"), "x");
+        Path temp = tempDir.resolve(".upload-dir-clash");
+        Files.writeString(temp, "new");
+
+        FileBrowserService.Entry entry = service.upload("", temp, "照片", "overwrite");
+
+        assertThat(Files.isDirectory(tempDir.resolve("照片"))).isTrue();
+        assertThat(tempDir.resolve("照片/keep.jpg")).exists();
+        assertThat(entry.name()).isNotEqualTo("照片");
+        assertThat(service.trash()).isEmpty();
+    }
+
+    @Test
     void deleteRejectsRootSystemPathsAndMissing() throws IOException {
         FileBrowserService service = service();
         Files.createDirectories(tempDir.resolve("drive"));

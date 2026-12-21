@@ -995,7 +995,7 @@ public class FileBrowserService {
     }
 
     /** 上传：临时文件落盘后原子移动到目标目录。conflict 控制重名策略：
-     *  rename=自动追加序号（默认）、overwrite=覆盖同名文件、skip=跳过不写入（返回 null）。 */
+     *  rename=自动追加序号（默认）、overwrite=覆盖同名文件（旧文件先入回收站，可恢复）、skip=跳过不写入（返回 null）。 */
     public Entry upload(String rel, Path temp, String originalName, String conflict) {
         requireAvailable();
         requireAccess(rel, usernameKeys());
@@ -1008,9 +1008,11 @@ public class FileBrowserService {
         if (!exact.startsWith(root)) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "非法路径");
         boolean exists = Files.exists(exact);
         if (exists && "skip".equalsIgnoreCase(conflict)) return null;
-        // overwrite 且重名时直接用同名目标：ATOMIC_MOVE 会抛 FileAlreadyExists，
-        // 下方 catch 回退到 moveReplacing（REPLACE_EXISTING）完成覆盖。
-        Path target = (exists && "overwrite".equalsIgnoreCase(conflict)) ? exact : uniqueTarget(dir, base);
+        // 覆盖前先把旧文件移入回收站：家庭照片不可再生，覆盖必须可恢复。
+        // 同名目标是目录时不覆盖，退回自动改名，避免把整个文件夹当成"重名文件"处理。
+        boolean overwrite = exists && "overwrite".equalsIgnoreCase(conflict) && Files.isRegularFile(exact);
+        if (overwrite) delete(relOf(exact));
+        Path target = overwrite ? exact : uniqueTarget(dir, base);
         try {
             Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE);
         } catch (AtomicMoveNotSupportedException ex) {
