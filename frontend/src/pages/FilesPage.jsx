@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ActionSheet, Button, Dialog, DotLoading, Input, Popup, ProgressBar, Toast } from 'antd-mobile'
-import { AddOutline, ArrowsAltOutline, AudioOutline, CameraOutline, CheckOutline, CloseOutline, ContentOutline, DeleteOutline, DownlandOutline, EditSOutline, FileOutline, FolderOutline, GlobalOutline, HistogramOutline, LeftOutline, LockOutline, LoopOutline, MoreOutline, PictureOutline, RedoOutline, TextOutline, UserOutline, VideoOutline } from 'antd-mobile-icons'
+import { AddOutline, ArrowsAltOutline, AudioOutline, CameraOutline, CheckOutline, CloseOutline, ContentOutline, DeleteOutline, DownlandOutline, EditSOutline, FileOutline, FolderOutline, GlobalOutline, HistogramOutline, LeftOutline, LockOutline, LoopOutline, MoreOutline, PictureOutline, RedoOutline, RightOutline, TextOutline, UserOutline, VideoOutline } from 'antd-mobile-icons'
 import { api, apiBlob, fsAlias, fsAlbumAssignPlace, fsAlbumDocLabel, fsAlbumDocTypes, fsAlbumDocuments, fsAlbumFaceReassign, fsAlbumPersonMerge, fsAlbumPersonRename, fsAlbumPersons, fsAlbumPhotosByDoc, fsAlbumPhotosByGroup, fsAlbumPhotosByPerson, fsAlbumPhotosByPlace, fsAlbumPhotosByScene, fsAlbumPlaces, fsAlbumScenes, fsAlbumSimilar, fsAlbumStatus, fsAlbumUnplaced, fsContentUrl, fsDelete, fsEnrich, fsMove, fsPreviewUrl, fsThumbUrl, fsTrash, fsTrashEmpty, fsTrashPurge, fsTrashRestore, fsUploadUrl, fsZipUrl, isPlainBrowser, json, openExternalDownload, uploadFile } from '../api'
 import { diag } from '../diag'
 import LoadFailed from '../components/LoadFailed'
@@ -594,6 +594,16 @@ export default function FilesPage() {
   }, [albumPhotos])
   // 多选/批量下载的作用列表：钻入智能相册桶时为桶内照片，否则为当前目录条目
   const activeEntries = albumBucket ? albumPhotos : entries
+  // 预览翻页序列：与屏幕上看到的顺序一致（按日期分组后展平），只含可预览的图片与视频
+  const previewSequence = useMemo(() => {
+    const source = albumBucket ? albumGroups : groups
+    return source.flatMap(group => group.items).filter(entry => entry.kind === 'image' || entry.kind === 'video')
+  }, [albumBucket, albumGroups, groups])
+
+  const previewNav = useMemo(() => ({
+    index: preview ? previewSequence.findIndex(item => item.path === preview.entry.path) : -1,
+    total: previewSequence.length,
+  }), [preview, previewSequence])
 
   const loadStatus = useCallback(async () => {
     try { setStatus(await api('/api/fs/status')) } catch (error) { Toast.show(error.message) }
@@ -703,6 +713,18 @@ export default function FilesPage() {
     if (zoomRef.current.scale > 1) return
     if (swipeRight(event)) closePreview()
   }
+
+  // 桌面端预览：左右方向键翻页、Esc 关闭（移动端用顶部翻页按钮与右滑关闭）
+  useEffect(() => {
+    if (!preview) return undefined
+    const onKey = event => {
+      if (event.key === 'ArrowLeft') stepPreview(-1)
+      else if (event.key === 'ArrowRight') stepPreview(1)
+      else if (event.key === 'Escape') closePreview()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [preview, previewSequence])
 
   // APP 壳返回键优先级链：预览层 > 多选 > 相册桶 > 相册分类视图 > 文件夹层级（事件由 App.jsx 派发）
   useEffect(() => {
@@ -1052,6 +1074,15 @@ export default function FilesPage() {
     } else if (cancelled) {
       Toast.show('已取消上传，已传完的文件保留')
     }
+  }
+
+  // 预览翻页：沿用屏幕上的顺序，切换时先收起当前层（释放 blob 与缩放态）再开下一张
+  function stepPreview(delta) {
+    const index = preview ? previewSequence.findIndex(item => item.path === preview.entry.path) : -1
+    const next = index >= 0 ? previewSequence[index + delta] : null
+    if (!next) return
+    closePreview()
+    openEntry(next)
   }
 
   function closePreview() {
@@ -1513,6 +1544,8 @@ export default function FilesPage() {
     const entry = actionTarget
     setActionTarget(null)
     if (!entry) return
+    // 从预览层发起的操作先收起预览，避免弹窗叠在预览上、或删除后仍停在已不存在的照片
+    if (preview?.entry?.path === entry.path) closePreview()
     if (key === 'move') setMoveRequest({ entries: withLivePairs([entry]) })
     else if (key === 'alias') openAliasEdit(entry)
     else if (key === 'delete') deleteEntries([entry])
@@ -1768,6 +1801,13 @@ export default function FilesPage() {
         onTouchCancel={() => { touchRef.current = null }}>
       <div className="preview-top">
         <Button size="small" fill="none" onClick={closePreview} aria-label="关闭预览"><CloseOutline /></Button>
+        {previewNav.total > 1 && <div className="preview-nav">
+          <Button size="small" fill="none" disabled={previewNav.index <= 0}
+            onClick={() => stepPreview(-1)} aria-label="上一张"><LeftOutline /></Button>
+          <span>{previewNav.index + 1} / {previewNav.total}</span>
+          <Button size="small" fill="none" disabled={previewNav.index >= previewNav.total - 1}
+            onClick={() => stepPreview(1)} aria-label="下一张"><RightOutline /></Button>
+        </div>}
         {preview?.kind === 'video' && (
           <Button size="small" fill="none" aria-label="旋转画面" onClick={() => setVideoRotate(r => (r + 90) % 360)}>
             <RedoOutline style={{ transform: `rotate(${videoRotate}deg)`, transition: 'transform .25s' }} />
@@ -1814,6 +1854,7 @@ export default function FilesPage() {
               : `上传于 ${fmtDateTime(preview.entry.modified)}`} · {formatSize(preview.entry.size)}</span>
           </div>
           <Button size="small" color="primary" onClick={() => download(preview.entry)}><DownlandOutline /> 下载</Button>
+          <Button size="small" fill="none" onClick={() => setActionTarget(preview.entry)}><MoreOutline /> 更多</Button>
           <Button size="small" fill="none" className="detail-toggle" aria-expanded={detailOpen}
             onClick={() => setDetailOpen(open => !open)}>详情</Button>
         </div>

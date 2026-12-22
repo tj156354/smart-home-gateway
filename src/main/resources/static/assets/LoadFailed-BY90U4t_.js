@@ -1,0 +1,1 @@
+import{j as s,B as a}from"./index-DiSA7O1G.js";function t({error:i,onRetry:e}){return s.jsxs("div",{className:"empty-tip load-failed",children:[s.jsxs("div",{children:["读取失败：",i]}),s.jsx(a,{size:"small",onClick:e,children:"重试"})]})}export{t as L};
