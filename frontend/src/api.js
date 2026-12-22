@@ -81,11 +81,12 @@ export async function restoreSession() {
   return renew()
 }
 
-export function uploadFile(path, file, onProgress, retry = true) {
+export function uploadFile(path, file, onProgress, retry = true, abortRef = null) {
   return new Promise((resolve, reject) => {
     const form = new FormData()
     form.append('file', file)
     const request = new XMLHttpRequest()
+    if (abortRef) abortRef.current = request
     request.open('POST', withBase(path))
     request.setRequestHeader('Authorization', `Bearer ${session.access() || ''}`)
     request.upload.onprogress = event => {
@@ -95,7 +96,7 @@ export function uploadFile(path, file, onProgress, retry = true) {
       // 大批量/大文件上传耗时可能超过 access token 有效期（默认 15 分钟）：
       // 遇 401 先静默续期再重传一次，避免传到一半报"登录已失效"。
       if (request.status === 401 && retry && await renew()) {
-        try { resolve(await uploadFile(path, file, onProgress, false)) } catch (error) { reject(error) }
+        try { resolve(await uploadFile(path, file, onProgress, false, abortRef)) } catch (error) { reject(error) }
         return
       }
       if (request.status >= 200 && request.status < 300) {
@@ -111,6 +112,7 @@ export function uploadFile(path, file, onProgress, retry = true) {
       }
     }
     request.onerror = () => reject(new Error('上传失败，请检查网络'))
+    request.onabort = () => reject(new Error('已取消'))
     request.send(form)
   })
 }

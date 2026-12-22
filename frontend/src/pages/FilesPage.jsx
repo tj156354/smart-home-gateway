@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ActionSheet, Button, Dialog, Input, Popup, ProgressBar, Toast } from 'antd-mobile'
+import { ActionSheet, Button, Dialog, DotLoading, Input, Popup, ProgressBar, Toast } from 'antd-mobile'
 import { AddOutline, ArrowsAltOutline, AudioOutline, CameraOutline, CheckOutline, CloseOutline, ContentOutline, DeleteOutline, DownlandOutline, EditSOutline, FileOutline, FolderOutline, GlobalOutline, HistogramOutline, LeftOutline, LockOutline, LoopOutline, MoreOutline, PictureOutline, RedoOutline, TextOutline, UserOutline, VideoOutline } from 'antd-mobile-icons'
 import { api, apiBlob, fsAlias, fsAlbumAssignPlace, fsAlbumDocLabel, fsAlbumDocTypes, fsAlbumDocuments, fsAlbumFaceReassign, fsAlbumPersonMerge, fsAlbumPersonRename, fsAlbumPersons, fsAlbumPhotosByDoc, fsAlbumPhotosByGroup, fsAlbumPhotosByPerson, fsAlbumPhotosByPlace, fsAlbumPhotosByScene, fsAlbumPlaces, fsAlbumScenes, fsAlbumSimilar, fsAlbumStatus, fsAlbumUnplaced, fsContentUrl, fsDelete, fsEnrich, fsMove, fsPreviewUrl, fsThumbUrl, fsTrash, fsTrashEmpty, fsTrashPurge, fsTrashRestore, fsUploadUrl, fsZipUrl, isPlainBrowser, json, openExternalDownload, uploadFile } from '../api'
 import { diag } from '../diag'
@@ -219,10 +219,12 @@ function BucketCard({ coverRel, label, count, cache, onOpen }) {
 }
 
 // 智能相册照片瓷砖：复用 AlbumTile 的长按/多选/预览交互，缩略图走懒加载
-function AlbumDrillTile({ entry, cache, selecting, selected, onOpen, onToggleSelect, onLongPress }) {
+// 照片瓷砖 + 懒加载缩略图：目录网格与相册钻入共用，滚入可视区才取 blob，
+// 避免几百张的目录在慢链路下一次性打满连接池
+function LazyAlbumTile({ entry, cache, live, selecting, selected, onOpen, onToggleSelect, onLongPress }) {
   const [ref, src] = useLazyThumb(entry.path, cache)
-  return <div className="album-drill-tile" ref={ref}>
-    <AlbumTile entry={entry} thumb={src} live={false} selecting={selecting} selected={selected}
+  return <div className="album-lazy-tile" ref={ref}>
+    <AlbumTile entry={entry} thumb={src} live={live} selecting={selecting} selected={selected}
       onOpen={onOpen} onToggleSelect={onToggleSelect} onLongPress={onLongPress} />
   </div>
 }
@@ -399,6 +401,7 @@ function MovePicker({ entries, onCancel, onConfirm }) {
   const [dir, setDir] = useState('')
   const [folders, setFolders] = useState([])
   const [loading, setLoading] = useState(false)
+  const [moving, setMoving] = useState(false)
   useEffect(() => {
     let alive = true
     setLoading(true)
@@ -411,10 +414,10 @@ function MovePicker({ entries, onCancel, onConfirm }) {
   const blocked = folder => entries.some(entry => entry.dir
     && (folder.path === entry.path || folder.path.startsWith(entry.path + '/')))
   const crumbs = dir ? dir.split('/') : []
-  return <Popup visible onMaskClick={onCancel} bodyClassName="move-popup">
+  return <Popup visible onMaskClick={moving ? undefined : onCancel} bodyClassName="move-popup">
     <div className="sheet-head">
       <strong>移动到…</strong>
-      <Button size="mini" fill="none" onClick={onCancel} aria-label="关闭"><CloseOutline /></Button>
+      <Button size="mini" fill="none" disabled={moving} onClick={onCancel} aria-label="关闭"><CloseOutline /></Button>
     </div>
     <div className="move-crumbs">
       <button className={dir ? '' : 'active'} onClick={() => setDir('')}>存储设备</button>
@@ -438,9 +441,13 @@ function MovePicker({ entries, onCancel, onConfirm }) {
       {!loading && !folders.length && <div className="empty-tip">此层级没有子文件夹</div>}
     </div>
     <div className="move-foot">
-      <span>{dir ? `目标：${dir}` : '请先进入一块盘选择目标文件夹'}</span>
-      <Button size="small" color="primary" disabled={!dir} onClick={() => onConfirm(dir)}>
-        移动到此处（{entries.length} 项）
+      <span>{moving ? '正在移动，跨盘复制较慢，请勿重复提交…' : dir ? `目标：${dir}` : '请先进入一块盘选择目标文件夹'}</span>
+      <Button size="small" color="primary" loading={moving} disabled={!dir || moving}
+        onClick={async () => {
+          setMoving(true)
+          try { await onConfirm(dir) } finally { setMoving(false) }
+        }}>
+        {moving ? '移动中' : `移动到此处（${entries.length} 项）`}
       </Button>
     </div>
   </Popup>
@@ -452,8 +459,9 @@ export default function FilesPage() {
   const [entries, setEntries] = useState([])
   const [listError, setListError] = useState(null)
   const [loading, setLoading] = useState(false)
-  const [thumbs, setThumbs] = useState({})
   const [progress, setProgress] = useState(null)
+  const uploadAbortRef = useRef(null)
+  const uploadCancelRef = useRef(false)
   const [preview, setPreview] = useState(null)
   const [videoRotate, setVideoRotate] = useState(0)
   const previewBodyRef = useRef(null)
@@ -470,7 +478,7 @@ export default function FilesPage() {
   const mediaInputRef = useRef(null)
   const fileInputRef = useRef(null)
   const [pickerOpen, setPickerOpen] = useState(false)
-  const thumbsRef = useRef({})
+  const gridThumbsRef = useRef(new Map()) // 目录网格懒加载缩略图缓存 path→objectURL
   // 分类过滤：category=null 显示全部；overrides 为 enrich 异步补判结果 {path: category}
   const [category, setCategory] = useState(null)
   const [overrides, setOverrides] = useState({})
@@ -600,18 +608,8 @@ export default function FilesPage() {
       setEntries(list)
       setListError(null)
       const alive = new Set(list.filter(item => item.kind === 'image').map(item => item.path))
-      Object.keys(thumbsRef.current).forEach(p => {
-        if (!alive.has(p)) { URL.revokeObjectURL(thumbsRef.current[p]); delete thumbsRef.current[p] }
-      })
-      setThumbs({ ...thumbsRef.current })
-      list.filter(item => item.kind === 'image' && !thumbsRef.current[item.path]).forEach(item => {
-        apiBlob(fsThumbUrl(item.path))
-          .then(blob => {
-            const url = URL.createObjectURL(blob)
-            thumbsRef.current[item.path] = url
-            setThumbs(prev => ({ ...prev, [item.path]: url }))
-          })
-          .catch(() => {})
+      gridThumbsRef.current.forEach((url, p) => {
+        if (!alive.has(p)) { URL.revokeObjectURL(url); gridThumbsRef.current.delete(p) }
       })
       // tier2 异步补判（360/全景分类 + EXIF 拍摄时间）：不阻塞网格渲染；
       // 目录已切换则丢弃结果防串数据；失败静默（分类退化为 tier1，分组回退上传时间）
@@ -991,7 +989,7 @@ export default function FilesPage() {
       await api('/api/fs/mkdir', json('POST', { path: cwd, name: folderName }))
       setFolderName('')
       setCreating(false)
-      loadList(cwd)
+      loadList(cwdRef.current)
     } catch (error) {
       Toast.show(error.message)
     }
@@ -1000,11 +998,20 @@ export default function FilesPage() {
   async function onUpload(event) {
     const picked = Array.from(event.target.files || [])
     event.target.value = ''
-    if (!picked.length) return
-    // 重名检测基准：当前目录已有文件 + 本批已上传/已存在的名字
+    if (picked.length) await runUpload(picked)
+  }
+
+  // 批量上传：目标目录在开批时锁定（期间用户可能已进别的目录），逐张进度 + 批次 x/y，
+  // 可中途取消（已传完的保留），失败项汇总后一键重试，不再只弹一串 Toast 就丢失
+  async function runUpload(picked) {
+    const targetDir = cwdRef.current
     const existing = new Set(entries.filter(e => !e.dir).map(e => e.name))
     let policy = null // 本批记忆的策略：'overwrite' | 'skip'，未记忆则每次重名都问
-    for (const file of picked) {
+    const failed = []
+    uploadCancelRef.current = false
+    for (let i = 0; i < picked.length; i++) {
+      if (uploadCancelRef.current) break
+      const file = picked[i]
       let mode = 'rename'
       if (existing.has(file.name)) {
         let choice = policy
@@ -1016,17 +1023,35 @@ export default function FilesPage() {
         mode = choice
       }
       if (mode === 'skip') continue
-      setProgress({ name: file.name, value: 0 })
+      setProgress({ name: file.name, value: 0, index: i + 1, total: picked.length })
       try {
-        await uploadFile(fsUploadUrl(cwd, mode), file, value => setProgress({ name: file.name, value }))
+        await uploadFile(fsUploadUrl(targetDir, mode), file,
+          value => setProgress(prev => (prev ? { ...prev, value } : prev)), true, uploadAbortRef)
         existing.add(file.name)
       } catch (error) {
-        Toast.show(error.message)
+        if (uploadCancelRef.current) break
+        failed.push({ file, message: error.message })
       }
     }
+    const cancelled = uploadCancelRef.current
     setProgress(null)
-    loadList(cwd)
+    uploadAbortRef.current = null
+    loadList(cwdRef.current)
     loadStatus()
+    if (failed.length) {
+      const retry = await Dialog.confirm({
+        title: `${failed.length} 个文件上传失败`,
+        confirmText: '重试失败项',
+        cancelText: '知道了',
+        content: <div className="upload-fail-list">
+          {failed.slice(0, 8).map(item => <div key={item.file.name}><b>{item.file.name}</b><span>{item.message}</span></div>)}
+          {failed.length > 8 && <p>…等共 {failed.length} 个</p>}
+        </div>,
+      })
+      if (retry) await runUpload(failed.map(item => item.file))
+    } else if (cancelled) {
+      Toast.show('已取消上传，已传完的文件保留')
+    }
   }
 
   function closePreview() {
@@ -1247,13 +1272,25 @@ export default function FilesPage() {
 
   async function openEntry(entry) {
     if (entry.dir) { navigateTo(entry.path); return }
-    try {
-      if (entry.kind === 'image') {
+    if (entry.kind === 'image') {
+      // 先开预览层再拉图：慢链路下整图要数秒，先下载完才开层会让点击长时间零反馈
+      setPreview({ entry, url: null, kind: 'image', blob: false, loading: true,
+        liveEntry: livePairs[entry.path] || null, liveUrl: null })
+      try {
         const blob = await apiBlob(fsPreviewUrl(entry.path))
-        const liveEntry = livePairs[entry.path]
-        setPreview({ entry, url: URL.createObjectURL(blob), kind: 'image', blob: true,
-          liveEntry: liveEntry || null, liveUrl: null })
-      } else if (entry.kind === 'video') {
+        const url = URL.createObjectURL(blob)
+        setPreview(prev => {
+          if (prev?.entry?.path !== entry.path) { URL.revokeObjectURL(url); return prev }
+          return { ...prev, url, blob: true, loading: false }
+        })
+      } catch (error) {
+        setPreview(prev => prev?.entry?.path === entry.path
+          ? { ...prev, loading: false, error: error.message || '加载失败' } : prev)
+      }
+      return
+    }
+    try {
+      if (entry.kind === 'video') {
         const url = await fsContentUrl(entry.path, 'inline')
         setVideoRotate(0)
         setPreview({ entry, url, kind: 'video', blob: false })
@@ -1590,8 +1627,12 @@ export default function FilesPage() {
     </div>}
 
     {progress && <div className="upload-progress">
-      <span>{progress.name}</span>
+      <span>{progress.total > 1 ? `第 ${progress.index}/${progress.total} 张 · ` : ''}{progress.name}</span>
       <ProgressBar percent={Math.round(progress.value * 100)} />
+      <Button size="small" fill="none" onClick={() => {
+        uploadCancelRef.current = true
+        uploadAbortRef.current?.abort()
+      }}>取消上传</Button>
     </div>}
 
     {(loading || albumLoading) && <div className="album-skeleton" style={{ '--cols': cols }} aria-hidden="true">
@@ -1620,7 +1661,7 @@ export default function FilesPage() {
             <span className="day-count">{group.items.length} 项</span>
           </header>
           <div className="album-grid">
-            {group.items.map(entry => <AlbumTile key={entry.path} entry={entry} thumb={thumbs[entry.path]}
+            {group.items.map(entry => <LazyAlbumTile key={entry.path} entry={entry} cache={gridThumbsRef.current}
               live={!!livePairs[entry.path]} selecting={selecting} selected={selected.has(entry.path)}
               onOpen={openEntry} onToggleSelect={toggleSelect} onLongPress={setActionTarget} />)}
           </div>
@@ -1693,8 +1734,8 @@ export default function FilesPage() {
             <span className="day-count">{group.items.length} 项</span>
           </header>
           <div className="album-grid">
-            {group.items.map(entry => <AlbumDrillTile key={entry.path} entry={entry} cache={albumThumbsRef.current}
-              selecting={selecting} selected={selected.has(entry.path)}
+            {group.items.map(entry => <LazyAlbumTile key={entry.path} entry={entry} cache={albumThumbsRef.current}
+              live={false} selecting={selecting} selected={selected.has(entry.path)}
               onOpen={openEntry} onToggleSelect={toggleSelect} onLongPress={setActionTarget} />)}
           </div>
         </section>
@@ -1704,6 +1745,12 @@ export default function FilesPage() {
 
     {selecting && <div className="select-bar">
       <span className="select-count">已选 {selected.size} 项{selected.size ? ` · ${formatSize(activeEntries.filter(entry => selected.has(entry.path)).reduce((sum, entry) => sum + (entry.size || 0), 0))}` : ''}</span>
+      <Button size="small" fill="none" onClick={exitSelect}>取消</Button>
+      <Button size="small" fill="none" disabled={!activeEntries.length}
+        onClick={() => setSelected(activeEntries.every(entry => selected.has(entry.path))
+          ? new Set() : new Set(activeEntries.map(entry => entry.path)))}>
+        {activeEntries.length && activeEntries.every(entry => selected.has(entry.path)) ? '取消全选' : `全选 ${activeEntries.length}`}
+      </Button>
       <Button size="small" color="primary" disabled={!selected.size} onClick={downloadSelected}><DownlandOutline /> 下载</Button>
       <Button size="small" disabled={!selected.size} onClick={() => setMoveRequest({ entries: withLivePairs(chosenEntries()) })}><ArrowsAltOutline /> 移动</Button>
       {inUnplaced && <Button size="small" disabled={!selected.size}
@@ -1712,8 +1759,8 @@ export default function FilesPage() {
         onClick={reassignSelected}><UserOutline /> 不是此人</Button>}
       {albumBucket && <Button size="small" disabled={!selected.size}
         onClick={() => setDocLabelRequest({ rels: [...selected], count: selected.size })}><FileOutline /> 标注证件</Button>}
-      <Button size="small" color="danger" disabled={!selected.size} onClick={() => deleteEntries(chosenEntries())}><DeleteOutline /> 删除</Button>
-      <Button size="small" fill="none" onClick={exitSelect}>取消</Button>
+      <Button size="small" color="danger" className="select-danger" disabled={!selected.size}
+        onClick={() => deleteEntries(chosenEntries())}><DeleteOutline /> 删除</Button>
     </div>}
 
     <Popup visible={!!preview} onMaskClick={closePreview} bodyClassName="preview-popup album-preview">
@@ -1728,19 +1775,26 @@ export default function FilesPage() {
         )}
       </div>
       <div className="preview-body" ref={previewBodyRef}>
-        {preview?.kind === 'image' && <div className="live-preview"
-          onTouchStart={onZoomTouchStart} onTouchMove={onZoomTouchMove}
-          onTouchEnd={onZoomTouchEnd} onTouchCancel={onZoomTouchCancel}
-          onMouseDown={preview.liveEntry ? startLivePlayback : undefined}
-          onMouseUp={preview.liveEntry ? stopLivePlayback : undefined}
-          onMouseLeave={preview.liveEntry ? stopLivePlayback : undefined}>
-          <img ref={previewImgRef} src={preview.url} alt={preview.entry.name} style={livePlaying ? { visibility: 'hidden' } : undefined} />
-          {/* 按住属用户手势，不受自动播放静音限制，勿改回 muted */}
-          {preview.liveEntry && <video ref={liveVideoRef} src={preview.liveUrl || undefined}
-            className="live-video" loop playsInline preload="none"
-            style={{ display: livePlaying ? 'block' : 'none' }} />}
-          {preview.liveEntry && !livePlaying && <span className="live-hint">LIVE · 按住播放</span>}
-        </div>}
+        {preview?.kind === 'image' && (preview.loading
+          ? <div className="preview-loading"><DotLoading color="primary" /> 正在加载原图…</div>
+          : preview.error
+            ? <div className="video-error">
+              <p>图片加载失败：{preview.error}</p>
+              <Button size="small" color="primary" onClick={() => openEntry(preview.entry)}>重试</Button>
+            </div>
+            : <div className="live-preview"
+              onTouchStart={onZoomTouchStart} onTouchMove={onZoomTouchMove}
+              onTouchEnd={onZoomTouchEnd} onTouchCancel={onZoomTouchCancel}
+              onMouseDown={preview.liveEntry ? startLivePlayback : undefined}
+              onMouseUp={preview.liveEntry ? stopLivePlayback : undefined}
+              onMouseLeave={preview.liveEntry ? stopLivePlayback : undefined}>
+              <img ref={previewImgRef} src={preview.url} alt={preview.entry.name} style={livePlaying ? { visibility: 'hidden' } : undefined} />
+              {/* 按住属用户手势，不受自动播放静音限制，勿改回 muted */}
+              {preview.liveEntry && <video ref={liveVideoRef} src={preview.liveUrl || undefined}
+                className="live-video" loop playsInline preload="none"
+                style={{ display: livePlaying ? 'block' : 'none' }} />}
+              {preview.liveEntry && !livePlaying && <span className="live-hint">LIVE · 按住播放</span>}
+            </div>)}
         {preview?.kind === 'video' && (preview.videoError
           ? <div className="video-error">
             <p>该视频的编码可能不支持在线播放（如 H.265/HEVC）</p>
