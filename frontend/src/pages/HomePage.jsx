@@ -15,6 +15,7 @@ export default function HomePage({ onNavigate }) {
   const [recent, setRecent] = useState([])
   const [loading, setLoading] = useState(true)
   const [draggedSection, setDraggedSection] = useState(null)
+  const [arranging, setArranging] = useState(false)
   const [sectionOrder, setSectionOrder] = useState(() => {
     try {
       const stored = JSON.parse(localStorage.getItem(`smart_home_layout_${user.username}`) || '[]')
@@ -74,9 +75,25 @@ export default function HomePage({ onNavigate }) {
     if (!draggedSection || draggedSection === target) return
     const next = sectionOrder.filter(key => key !== draggedSection)
     next.splice(next.indexOf(target), 0, draggedSection)
+    persistOrder(next)
+    setDraggedSection(null)
+  }
+
+  function persistOrder(next) {
     setSectionOrder(next)
     localStorage.setItem(`smart_home_layout_${user.username}`, JSON.stringify(next))
-    setDraggedSection(null)
+  }
+
+  // 触屏上 HTML5 draggable 不生效，改用显式上移/下移：任何设备都能调整，且不与页面滚动抢手势
+  function shiftSection(key, delta) {
+    const shown = sectionOrder.filter(item => sections[item])
+    const from = shown.indexOf(key)
+    const to = from + delta
+    if (from < 0 || to < 0 || to >= shown.length) return
+    const next = [...shown]
+    next.splice(from, 1)
+    next.splice(to, 0, key)
+    persistOrder([...next, ...sectionOrder.filter(item => !sections[item])])
   }
 
   if (loading) return <div className="loading-block"><DotLoading /> 正在加载家庭状态</div>
@@ -107,11 +124,20 @@ export default function HomePage({ onNavigate }) {
 
   return <div className="content-stack">
     <section className="welcome-panel">
-      <div><span>欢迎回家</span><h1>{user.displayName}</h1>{user.role === 'MASTER' && <small>可拖拽下方模块调整本账号布局</small>}</div>
+      <div><span>欢迎回家</span><h1>{user.displayName}</h1>{user.role === 'MASTER' && <Button size="mini" fill="none"
+        onClick={() => setArranging(value => !value)}>{arranging ? '完成调整' : '调整布局'}</Button>}</div>
       <div className="home-health"><strong>{alerts.length}</strong><span>项异常</span></div>
     </section>
     {sectionOrder.map(key => sections[key] && <div key={key} className={user.role === 'MASTER' ? 'home-section draggable' : 'home-section'}
-      draggable={user.role === 'MASTER'} onDragStart={() => setDraggedSection(key)}
-      onDragOver={event => event.preventDefault()} onDrop={() => moveSection(key)}>{sections[key]}</div>)}
+      draggable={user.role === 'MASTER' && !arranging} onDragStart={() => setDraggedSection(key)}
+      onDragOver={event => event.preventDefault()} onDrop={() => moveSection(key)}>
+      {arranging && <div className="section-arrange">
+        <span>调整顺序</span>
+        <Button size="mini" disabled={sectionOrder.filter(item => sections[item]).indexOf(key) <= 0}
+          onClick={() => shiftSection(key, -1)}>上移</Button>
+        <Button size="mini" disabled={sectionOrder.filter(item => sections[item]).indexOf(key) >= sectionOrder.filter(item => sections[item]).length - 1}
+          onClick={() => shiftSection(key, 1)}>下移</Button>
+      </div>}
+      {sections[key]}</div>)}
   </div>
 }

@@ -28,6 +28,8 @@ p { color: #778096; margin-bottom: 0; }
 .content-stack { display: flex; flex-direction: column; gap: 22px; }
 .home-section.draggable { cursor: grab; }
 .home-section.draggable:active { cursor: grabbing; opacity: .75; }
+.section-arrange { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; padding: 6px 10px; border-radius: 10px; background: var(--surface); border: 1px dashed var(--line); }
+.section-arrange span { flex: 1; font-size: 12px; color: #6c7689; }
 .loading-block { min-height: 50vh; display: grid; place-content: center; color: #778096; }
 .section-title { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; }
 .section-title h2 { margin: 0; font-size: 19px; }

@@ -20,6 +20,8 @@ export const AppContext = createContext(null)
 
 // 每次 APP 进程生命周期内更新弹窗只问一次，避免回前台重复检查时反复打扰
 let updatePrompted = false
+// 构建时间戳只给主账号看一次：家人不需要这串代号，排查旧包时主账号仍能一眼核对
+let buildToastShown = false
 
 const pages = [
   { key: 'home', title: '首页', icon: <AppOutline /> },
@@ -67,6 +69,12 @@ export default function App() {
   }
 
   useEffect(() => {
+    if (user?.role !== 'MASTER' || buildToastShown) return
+    buildToastShown = true
+    Toast.show({ content: `网页包 ${__WEB_BUILD__}`, position: 'bottom', duration: 2500 })
+  }, [user])
+
+  useEffect(() => {
     loadSession()
     const updateOnline = () => setOnline(navigator.onLine)
     const expired = () => setUser(null)
@@ -107,8 +115,6 @@ export default function App() {
     // 兜底轮询：部分 WebView 回前台不触发 visibilitychange/pageshow（温启动续跑旧包），
     // 驻留前台期间每 5 分钟主动核一次代际，部署新包后最迟 5 分钟自动换上
     const timer = window.setInterval(refreshWebIfStale, 5 * 60 * 1000)
-    // 启动即展示构建时间戳，无需进设置即可核对手机跑的是哪一代网页包
-    Toast.show({ content: `网页包 ${__WEB_BUILD__}`, position: 'bottom', duration: 2500 })
     const onVisible = () => {
       if (document.visibilityState !== 'visible') return
       refreshWebIfStale()

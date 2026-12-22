@@ -123,7 +123,7 @@ export default function SettingsPopup({ visible, onClose, onLogout }) {
   function copyDiag() {
     const text = readDiag()
     if (!text) { Toast.show('暂无记录可复制'); return }
-    const done = () => Toast.show('已复制，粘贴发给我即可')
+    const done = () => Toast.show('已复制，可粘贴到反馈消息里')
     const fail = () => Toast.show('复制失败，请长按记录全选复制')
     if (navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(text).then(done).catch(() => (legacyCopy(text) ? done() : fail()))
@@ -131,9 +131,18 @@ export default function SettingsPopup({ visible, onClose, onLogout }) {
     else fail()
   }
 
-  function switchTo(url, remember) {
+  async function switchTo(url, remember) {
     const target = normalize(url)
     if (!target) { Toast.show('请先输入地址'); return }
+    // 换地址会把整个 APP 搬走：不在该网络里就会打不开且回不来，必须先说清再跳
+    if (!target.startsWith(location.origin)) {
+      const ok = await Dialog.confirm({
+        title: '切换服务器地址？',
+        content: `整个 APP 会改从 ${target} 打开。若手机当前不在该地址所在的网络（例如在外面点「家里局域网」），页面会打不开，也不会自动切回，需要手动改地址或换回原入口。`,
+        confirmText: '仍要切换',
+      })
+      if (!ok) return
+    }
     if (remember) localStorage.setItem(SERVER_KEY, target)
     location.href = target
   }
@@ -148,7 +157,7 @@ export default function SettingsPopup({ visible, onClose, onLogout }) {
       <div className="settings-section">
         <span className="settings-label">版本信息（核对手机是否拉到新包）</span>
         <p className="settings-value">网页包构建时间：{__WEB_BUILD__}</p>
-        <p className="settings-value">运行环境：{/SmartHomeBuild\/\d+/.test(navigator.userAgent || '') ? 'APP 壳（远程页，桥接未连线）' : window.Capacitor?.isNativePlatform?.() ? 'APP 原生壳（桥接已连接）' : '普通浏览器'}</p>
+        <p className="settings-value">运行环境：{/SmartHomeBuild\/\d+/.test(navigator.userAgent || '') ? 'APP 内打开（手机功能暂未接通）' : window.Capacitor?.isNativePlatform?.() ? 'APP 内打开（手机功能已接通）' : '浏览器'}</p>
         <p className="settings-value">APP 壳版本：{shellVer || '读取中…'}</p>
       </div>
       <div className="settings-section">
