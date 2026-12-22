@@ -36,6 +36,18 @@ export default function AutomationsPage() {
   }
   useEffect(() => { load() }, [])
 
+  // 系统返回/侧滑：编辑器优先接管，且未保存内容先问再丢，不再静默退回页签
+  useEffect(() => {
+    if (!editing) return
+    const onAppBack = event => {
+      event.preventDefault()
+      Dialog.confirm({ content: '放弃未保存的修改并退出编辑？' })
+        .then(ok => { if (ok) { setEditing(null); setPicker(null) } })
+    }
+    window.addEventListener('app-back', onAppBack)
+    return () => window.removeEventListener('app-back', onAppBack)
+  }, [editing])
+
   function startEdit(rule) {
     const trigger = rule ? JSON.parse(rule.triggerConfigJson) : {}
     const actions = rule ? JSON.parse(rule.actionsJson) : [{ type: 'HA_SERVICE', domain: 'light', service: 'turn_on', data: {} }]

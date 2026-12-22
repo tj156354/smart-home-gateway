@@ -22,6 +22,18 @@ export default function DevicesPage() {
   const [showSecondary, setShowSecondary] = useState(false)
   const [loadError, setLoadError] = useState(null)
 
+  // 系统返回/侧滑：先退出子实体管理，再退回设备列表，最后才交给全局返回链
+  useEffect(() => {
+    if (!activeDevice) return
+    const onAppBack = event => {
+      event.preventDefault()
+      if (managing) { setManaging(false); setPicked(new Set()); return }
+      setActiveDevice(null)
+    }
+    window.addEventListener('app-back', onAppBack)
+    return () => window.removeEventListener('app-back', onAppBack)
+  }, [activeDevice, managing])
+
   async function load() {
     try {
       const [deviceList, list] = await Promise.all([api('/api/ha/devices'), api('/api/ha/entities')])

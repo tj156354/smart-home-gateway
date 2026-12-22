@@ -7,11 +7,22 @@ export default function EntityCard({ entity, compact = false, onChanged }) {
   const [busy, setBusy] = useState(false)
   const [cameraUrl, setCameraUrl] = useState(null)
   const [cameraError, setCameraError] = useState(false)
+  // 乐观回显：点开关立刻翻转，不等 HA 全量重拉回来（弱网下否则像"点了没反应"招致重复点）
+  const [pendingState, setPendingState] = useState(null)
   const [brightness, setBrightness] = useState(() => {
     try { return JSON.parse(entity.attributesJson || '{}').brightness || 128 } catch { return 128 }
   })
   const name = entity.displayName || entity.name || entity.entityId
-  const isOn = ['on', 'open', 'playing', 'cleaning', 'heat', 'cool'].includes(entity.state)
+  const isOn = pendingState != null ? pendingState === 'on'
+    : ['on', 'open', 'playing', 'cleaning', 'heat', 'cool'].includes(entity.state)
+
+  // 真实状态回来后撤销乐观值；设备迟迟不回状态时 10 秒兜底撤销，避免长期显示假状态
+  useEffect(() => { setPendingState(null) }, [entity.state, entity.entityId])
+  useEffect(() => {
+    if (pendingState == null) return undefined
+    const timer = setTimeout(() => setPendingState(null), 10000)
+    return () => clearTimeout(timer)
+  }, [pendingState])
 
   useEffect(() => {
     if (entity.domain !== 'camera' || !entity.available) return undefined
@@ -33,6 +44,7 @@ export default function EntityCard({ entity, compact = false, onChanged }) {
 
   async function call(service, data = {}) {
     setBusy(true)
+    const optimistic = service === 'turn_on' ? 'on' : service === 'turn_off' ? 'off' : null
     try {
       const command = { entity_id: entity.entityId, ...data }
       if (entity.domain === 'lock' || entity.domain === 'alarm_control_panel' || entity.confirmationRequired) {
@@ -40,10 +52,12 @@ export default function EntityCard({ entity, compact = false, onChanged }) {
         if (!confirmed) return
         command._confirmed = true
       }
+      if (optimistic) setPendingState(optimistic)
       await api(`/api/ha/services/${entity.domain}/${service}`, json('POST', command))
       Toast.show('指令已发送')
       onChanged?.()
     } catch (error) {
+      if (optimistic) setPendingState(null) // 失败立刻回滚，不留假状态
       Toast.show({ content: error.message, position: 'top' })
     } finally {
       setBusy(false)
